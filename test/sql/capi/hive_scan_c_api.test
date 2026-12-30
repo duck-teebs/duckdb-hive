@@ -1,0 +1,265 @@
+# name: test/sql/capi/hive_scan_c_api.test
+# description: hive_scan_c_api with the schema and partitions given, as hive_scan takes them
+# group: [capi]
+
+require parquet
+
+require hive_capi
+
+# part 0..2 at <root>/part=N, part 3 at a custom location
+statement ok
+COPY (SELECT id, id * 1.5 AS v, 'str' || id AS s, id % 4 AS part FROM range(100) r(id) WHERE id % 4 < 3)
+TO '__TEST_DIR__/capi_t' (FORMAT parquet, PARTITION_BY (part), WRITE_PARTITION_COLUMNS false);
+
+# creates the parent directory
+statement ok
+COPY (SELECT 1 AS x) TO '__TEST_DIR__/capi_custom' (FORMAT csv, PER_THREAD_OUTPUT true);
+
+statement ok
+COPY (SELECT id, id * 1.5 AS v, 'str' || id AS s FROM range(100) r(id) WHERE id % 4 = 3)
+TO '__TEST_DIR__/capi_custom/d=p3' (FORMAT parquet, PER_THREAD_OUTPUT true);
+
+# hidden files are skipped, as Hive does
+statement ok
+COPY (SELECT 'junk' AS x) TO '__TEST_DIR__/capi_t/part=0/_SUCCESS' (FORMAT csv);
+
+statement ok
+COPY (SELECT 'junk' AS x) TO '__TEST_DIR__/capi_t/part=1/.data.crc' (FORMAT csv);
+
+foreach listing files glob
+
+query IIII
+SELECT part, count(*), sum(id), min(s)
+FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', v: 'DOUBLE', s: 'VARCHAR', part: 'INTEGER'},
+    partitions := [{part: 0}, {part: 1}, {part: 2}, {part: 3, location: '__TEST_DIR__/capi_custom/d=p3'}],
+    listing := '${listing}')
+GROUP BY ALL ORDER BY ALL
+----
+0	25	1200	str0
+1	25	1225	str1
+2	25	1250	str10
+3	25	1275	str11
+
+# the column types and order are the schema's
+query IIII
+SELECT typeof(id), typeof(v), typeof(s), typeof(part)
+FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', v: 'DOUBLE', s: 'VARCHAR', part: 'INTEGER'},
+    partitions := [{part: 0}, {part: 3, location: '__TEST_DIR__/capi_custom/d=p3'}], listing := '${listing}')
+LIMIT 1
+----
+BIGINT	DOUBLE	VARCHAR	INTEGER
+
+# filters on a partition column, in both the k=v and the custom branch
+query II
+SELECT count(*), sum(id)
+FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', v: 'DOUBLE', s: 'VARCHAR', part: 'INTEGER'},
+    partitions := [{part: 0}, {part: 1}, {part: 2}, {part: 3, location: '__TEST_DIR__/capi_custom/d=p3'}],
+    listing := '${listing}')
+WHERE part IN (1, 3)
+----
+50	2500
+
+# only the partitions given are read
+query I
+SELECT count(*)
+FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', v: 'DOUBLE', s: 'VARCHAR', part: 'INTEGER'},
+    partitions := [{part: 2}], listing := '${listing}')
+----
+25
+
+# a column the files lack reads as NULL
+query II
+SELECT count(*), count(missing)
+FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', missing: 'VARCHAR', part: 'INTEGER'},
+    partitions := [{part: 0}, {part: 3, location: '__TEST_DIR__/capi_custom/d=p3'}], listing := '${listing}')
+----
+50	0
+
+endloop
+
+# no partitions: an empty result with the schema's columns
+query II
+SELECT count(*), any_value(typeof(id))
+FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', part: 'INTEGER'}, partition_keys := ['part'],
+    partitions := [])
+----
+0	NULL
+
+# a partition whose directory does not exist reads as empty when listing files
+query I
+SELECT count(*)
+FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', part: 'INTEGER'}, partitions := [{part: 0}, {part: 9}])
+----
+25
+
+# with listing := 'glob' read_parquet lists it, and fails on the missing directory
+statement error
+SELECT count(*)
+FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', part: 'INTEGER'}, partitions := [{part: 0}, {part: 9}],
+    listing := 'glob')
+----
+No files found that match the pattern
+
+# unpartitioned: every file below the root
+statement ok
+COPY (SELECT id FROM range(15) r(id)) TO '__TEST_DIR__/capi_flat' (FORMAT parquet, PER_THREAD_OUTPUT true);
+
+foreach listing files glob
+
+query II
+SELECT count(*), sum(id) FROM hive_scan_c_api('__TEST_DIR__/capi_flat', schema := {id: 'BIGINT'}, listing := '${listing}')
+----
+15	105
+
+endloop
+
+# creates the parent directory
+statement ok
+COPY (SELECT 1 AS x) TO '__TEST_DIR__/capi_n' (FORMAT csv, PER_THREAD_OUTPUT true);
+
+# NULL is Hive's default partition
+statement ok
+COPY (SELECT 1 AS id) TO '__TEST_DIR__/capi_n/k=__HIVE_DEFAULT_PARTITION__' (FORMAT parquet, PER_THREAD_OUTPUT true);
+
+statement ok
+COPY (SELECT 2 AS id) TO '__TEST_DIR__/capi_n/k=a' (FORMAT parquet, PER_THREAD_OUTPUT true);
+
+query II
+SELECT id, k FROM hive_scan_c_api('__TEST_DIR__/capi_n', schema := {id: 'INTEGER', k: 'VARCHAR'},
+    partitions := [{k: NULL}, {k: 'a'}])
+ORDER BY id
+----
+1	NULL
+2	a
+
+# creates the parent directory
+statement ok
+COPY (SELECT 1 AS x) TO '__TEST_DIR__/capi_e' (FORMAT csv, PER_THREAD_OUTPUT true);
+
+# partition directories are named with Hive's escaping, which differs from DuckDB's for e.g. a space and '+'
+statement ok
+COPY (SELECT 1 AS id) TO '__TEST_DIR__/capi_e/k=a b+c' (FORMAT parquet, PER_THREAD_OUTPUT true);
+
+statement ok
+COPY (SELECT 2 AS id) TO '__TEST_DIR__/capi_e/k=x%2Fy%3Dz' (FORMAT parquet, PER_THREAD_OUTPUT true);
+
+query II
+SELECT id, k FROM hive_scan_c_api('__TEST_DIR__/capi_e', schema := {id: 'INTEGER', k: 'VARCHAR'},
+    partitions := [{k: 'a b+c'}, {k: 'x/y=z'}])
+ORDER BY id
+----
+1	a b+c
+2	x/y=z
+
+# csv, with a header line
+statement ok
+COPY (SELECT id, 'str' || id AS s, id % 2 AS part FROM range(10) r(id))
+TO '__TEST_DIR__/capi_csv' (FORMAT csv, HEADER true, PARTITION_BY (part), WRITE_PARTITION_COLUMNS false);
+
+foreach listing files glob
+
+query III
+SELECT part, count(*), sum(id)
+FROM hive_scan_c_api('__TEST_DIR__/capi_csv', schema := {id: 'BIGINT', s: 'VARCHAR', part: 'INTEGER'},
+    partitions := [{part: 0}, {part: 1}], format := 'csv', header := true, listing := '${listing}')
+GROUP BY ALL ORDER BY ALL
+----
+0	5	20
+1	5	25
+
+endloop
+
+# a view over the scan plans it again every time it is read
+statement ok
+CREATE VIEW capi_view AS
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', part: 'INTEGER'},
+    partitions := [{part: 0}, {part: 1}]);
+
+query I
+SELECT count(*) FROM capi_view WHERE part = 1
+----
+25
+
+# errors are those of hive_scan
+statement error
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t')
+----
+hive_scan_c_api requires the table schema
+
+statement error
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := 42)
+----
+'schema' must be a struct of column name to type
+
+statement error
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'NOT_A_TYPE'})
+----
+NOT_A_TYPE
+
+statement error
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', part: 'INTEGER'}, partition_keys := ['part'])
+----
+'partition_keys' was given without 'partitions'
+
+statement error
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT'}, partitions := [{part: 0}])
+----
+partition key 'part' is not a column of the schema
+
+statement error
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', part: 'INTEGER'}, partition_keys := ['part'],
+    partitions := [{dt: 0}])
+----
+'dt' is not a partition key, the partition keys are: part
+
+statement error
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', a: 'INTEGER', b: 'INTEGER'},
+    partition_keys := ['a', 'b'], partitions := [{a: 0}])
+----
+partition 1 has no value for partition key 'b'
+
+statement error
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', part: 'INTEGER'}, partitions := 42)
+----
+'partitions' must be a list of structs
+
+statement error
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT', part: 'INTEGER'}, partitions := [42])
+----
+every entry of 'partitions' must be a struct
+
+statement error
+SELECT * FROM hive_scan_c_api('', schema := {id: 'BIGINT'})
+----
+the root location must not be empty
+
+statement error
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT'}, format := 'orc')
+----
+Unknown Hive file format 'orc'
+
+statement error
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT'}, format := 'avro')
+----
+does not read avro
+
+statement error
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT'}, listing := 'lazy')
+----
+'listing' must be 'files' or 'glob'
+
+statement error
+SELECT * FROM hive_scan_c_api('__TEST_DIR__/capi_t', schema := {id: 'BIGINT'}, header := 'yes')
+----
+'header' must be a boolean
+
+statement error
+SELECT * FROM range(3) r(i), LATERAL hive_scan_c_api('__TEST_DIR__/capi_t' || i, schema := {id: 'BIGINT'})
+----
+does not support lateral join column parameters
+
+# the internal functions refuse plans that are not registered
+statement error
+SELECT __hive_capi_files('nope', 0)
+----
+is no longer registered
