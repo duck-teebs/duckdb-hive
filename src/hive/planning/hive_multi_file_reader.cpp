@@ -5,6 +5,7 @@
 #include "hive/planning/stats/hive_stats.hpp"
 #include "hive/core/hive_log_types.hpp"
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
@@ -1651,23 +1652,26 @@ unique_ptr<MultiFileList> HiveMultiFileList::DynamicFilterPushdown(MultiFileDyna
 	}
 	// join filters are optional filters, which pass every row as expressions: evaluate the filter they wrap instead
 	HivePartitionPruner pruner(HivePartitionFilterMode::TABLE_FILTER);
-	for (auto &entry : info.filters) {
-		auto primary_index = info.column_indexes[entry.GetIndex()].GetPrimaryIndex();
+	info.filters.VisitFilters([&](const TableFilter &table_filter, array_ptr<const ProjectionIndex> columns) {
+		if (columns.size() != 1) {
+			return;
+		}
+		auto primary_index = info.column_indexes[columns[0].GetIndex()].GetPrimaryIndex();
 		if (IsVirtualColumn(primary_index)) {
-			continue;
+			return;
 		}
 		auto key_index = scan.GetPartitionKeyIndex(info.column_names[primary_index].GetIdentifierName());
 		if (key_index == DConstants::INVALID_INDEX) {
-			continue;
+			return;
 		}
 		auto &filter =
-		    ExpressionFilter::GetExpressionFilter(entry.Filter(), "HiveMultiFileList::DynamicFilterPushdown");
+		    ExpressionFilter::GetExpressionFilter(table_filter, "HiveMultiFileList::DynamicFilterPushdown");
 		auto &type = info.column_types[primary_index];
 		auto column = pruner.KeyColumn(key_index, type);
 		pruner.AddFilter(ExpressionIterator::PreorderReplace<BoundReferenceExpression>(
 		    WithoutOptionalFilters(*filter.expr),
 		    [&](const BoundReferenceExpression &reference) { return reference.WithIndex(column); }));
-	}
+	});
 	if (pruner.FilterCount() == 0) {
 		return nullptr;
 	}

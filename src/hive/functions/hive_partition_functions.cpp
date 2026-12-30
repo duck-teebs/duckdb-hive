@@ -1,5 +1,6 @@
 #include "hive/functions/hive_functions.hpp"
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/exception.hpp"
