@@ -1261,7 +1261,11 @@ TableFunction BindHiveScan(ClientContext &context, shared_ptr<HiveScanInfo> scan
 		if (scan_info->csv_options.serde_fields) {
 			// as the SerDes do: missing trailing fields are NULL and the fields beyond the last column are ignored
 			param_map["null_padding"] = Value::BOOLEAN(true);
-			param_map["strict_mode"] = Value::BOOLEAN(false);
+			// strict_mode was removed from core (8fab2b167b6); the lenient SerDe reading is spelled out by rule
+			param_map["column_count_mismatch"] = Value("pad_and_truncate");
+			param_map["escape_mode"] = Value("anywhere");
+			param_map["unescaped_quote"] = Value("ignore");
+			param_map["unterminated_quote"] = Value("null_at_line_end");
 			if (!scan_info->csv_options.quote.empty()) {
 				// the parallel scanner refuses null_padding together with a quoted line break (hive_csv_parallel)
 				Value parallel;
