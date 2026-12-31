@@ -593,8 +593,9 @@ void HiveMultiFileList::ListPartitions(const vector<idx_t> &partition_indexes) c
 	// first error stops the listings not yet started and is thrown
 	vector<vector<OpenFileInfo>> listed(locations.size());
 	auto cached = CacheListings(client_context, *scan_info);
-	// as tasks on DuckDB's threads
-	TaskExecutor executor(client_context);
+	// as tasks on DuckDB's threads, not attached to the query: the list's lock is held here, while the query's progress
+	// takes its executor lock before the list's
+	TaskExecutor executor(TaskScheduler::GetScheduler(client_context));
 	vector<unique_ptr<BaseExecutorTask>> tasks;
 	for (idx_t i = 0; i < locations.size(); i++) {
 		tasks.push_back(make_uniq<ListPartitionTask>(executor, client_context, cached, locations[i], listed[i]));
