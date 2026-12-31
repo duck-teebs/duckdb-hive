@@ -5,11 +5,13 @@
 #include "hive/core/hive_location.hpp"
 #include "hive/core/hive_statistics.hpp"
 #include "hive/core/hive_timestamp_formats.hpp"
+#include "hive/core/hive_types.hpp"
 #include "hive/util/hive_exception.hpp"
 #include "hive/util/hive_string.hpp"
 
 #ifndef HIVE_STANDALONE
 #include "duckdb/common/hive_partitioning.hpp"
+#include "hive/core/hive_types_duckdb.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "utf8proc_wrapper.hpp"
 #endif
@@ -412,6 +414,176 @@ void TestLocation() {
 	CHECK(IsDataFilePath("/tmp/w/t/f_1", "/tmp/w/t/"));
 }
 
+vector<string> TypeCorpus() {
+	vector<string> primitives {"boolean",
+	                           "BOOL",
+	                           "tinyint",
+	                           "smallint",
+	                           "int",
+	                           "Integer",
+	                           "bigint",
+	                           "long",
+	                           "float",
+	                           "real",
+	                           "double",
+	                           "string",
+	                           "binary",
+	                           "date",
+	                           "time",
+	                           "timestamp",
+	                           "TimestampTZ",
+	                           "timestamp with time zone",
+	                           "timestamp_with_local_time_zone",
+	                           "uuid",
+	                           "variant",
+	                           "varchar",
+	                           "varchar(10)",
+	                           "char( 3 )",
+	                           "CHAR(0)",
+	                           "varchar()",
+	                           "varchar(x)",
+	                           "decimal",
+	                           "decimal(10)",
+	                           "decimal(10,2)",
+	                           "DECIMAL( 38 , 38 )",
+	                           "numeric(5,0)",
+	                           "decimal(39)",
+	                           "decimal(0)",
+	                           "decimal(3,4)",
+	                           "decimal(-1)",
+	                           "decimal(99999999999999999999)",
+	                           "decimal(10,)",
+	                           "decimal(,2)",
+	                           "interval",
+	                           "void",
+	                           "",
+	                           "  ",
+	                           "int ",
+	                           "\tint\n",
+	                           "in t",
+	                           "int>",
+	                           "<int>",
+	                           "int,int",
+	                           "json",
+	                           "array",
+	                           "map",
+	                           "struct"};
+	vector<string> result = primitives;
+	for (auto &primitive : primitives) {
+		result.push_back("array<" + primitive + ">");
+		result.push_back("ARRAY < " + primitive + " >");
+		result.push_back("map<string," + primitive + ">");
+		result.push_back("map<" + primitive + ",int>");
+		result.push_back("struct<a:" + primitive + ">");
+		result.push_back("struct<a:" + primitive + ",b:int>");
+	}
+	for (string field : {"a", "A", "`a b`", "``", "`x`", "a b", "1a", "a.b", "`a:b`", "`a,b`", "`unterminated",
+	                     " spaced ", "B", "\xc3\xa4", "\xc3\x84"}) {
+		result.push_back("struct<" + field + ":int>");
+		result.push_back("struct<" + field + ":int," + field + ":string>");
+		result.push_back("struct< " + field + " : int , b : array<int> >");
+		result.push_back("array<struct<" + field + ":map<string,struct<" + field + ":int>>>>");
+	}
+	vector<string> malformed {"array<>",
+	                          "array<int",
+	                          "array<int>>",
+	                          "map<int>",
+	                          "map<int,int,int>",
+	                          "struct<>",
+	                          "struct<a>",
+	                          "struct<a:>",
+	                          "struct<:int>",
+	                          "struct<a:int,>",
+	                          "struct<a:int;b:int>",
+	                          "array(int)",
+	                          "array<int>x",
+	                          "map<array<int>,int>",
+	                          "struct<a:int>>",
+	                          "struct<`a`b:int>",
+	                          "struct<a:int b:int>",
+	                          "array<varchar(5)>",
+	                          "array< decimal( 4 , 2 ) >",
+	                          "uniontype<int,string>",
+	                          string(2000, '<'),
+	                          "array<" + string(1, '\0') + ">"};
+	result.insert(result.end(), malformed.begin(), malformed.end());
+	return result;
+}
+
+const char *TypeIdName(HiveTypeId id) {
+	static const char *NAMES[] = {"BOOLEAN", "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "FLOAT",     "DOUBLE",
+	                              "DECIMAL", "STRING",  "BINARY",   "DATE",    "TIME",   "TIMESTAMP", "TIMESTAMP_TZ",
+	                              "UUID",    "VARIANT", "ARRAY",    "MAP",     "STRUCT"};
+	return NAMES[static_cast<uint8_t>(id)];
+}
+
+string Describe(const HiveType &type) {
+	string result = TypeIdName(type.id);
+	if (type.id == HiveTypeId::DECIMAL) {
+		result += "(" + std::to_string(type.width) + "," + std::to_string(type.scale) + ")";
+	}
+	if (type.children.empty()) {
+		return result;
+	}
+	result += "<";
+	for (idx_t i = 0; i < type.children.size(); i++) {
+		result += i > 0 ? "," : "";
+		result += i < type.field_names.size() ? "'" + type.field_names[i] + "':" : "";
+		result += Describe(type.children[i]);
+	}
+	return result + ">";
+}
+
+string ParsedType(const string &type) {
+	return Outcome([&] { return Describe(HiveType::Parse(type)); });
+}
+
+void TestTypes() {
+	CHECK_EQUAL(ParsedType("int"), "[INTEGER]");
+	CHECK_EQUAL(ParsedType(" BigInt "), "[BIGINT]");
+	CHECK_EQUAL(ParsedType("long"), "[BIGINT]");
+	CHECK_EQUAL(ParsedType("char(3)"), "[STRING]");
+	CHECK_EQUAL(ParsedType("decimal"), "[DECIMAL(10,0)]");
+	CHECK_EQUAL(ParsedType("numeric(38, 38)"), "[DECIMAL(38,38)]");
+	CHECK_EQUAL(ParsedType("timestamp_with_local_time_zone"), "[TIMESTAMP_TZ]");
+	CHECK_EQUAL(ParsedType("array<map<string,array<int>>>"), "[ARRAY<MAP<STRING,ARRAY<INTEGER>>>]");
+	CHECK_EQUAL(ParsedType("struct<a b:int, `c:d`:struct<``:binary>>"),
+	            "[STRUCT<'a b':INTEGER,'c:d':STRUCT<'':BINARY>>]");
+	CHECK_EQUAL(ParsedType("struct< x :int>"), "[STRUCT<'x':INTEGER>]");
+	CHECK_EQUAL(ParsedType("decimal(39)"), "THROW Invalid Input: Unsupported decimal type 'decimal(39)' in Hive type");
+	CHECK_EQUAL(ParsedType("decimal(3,4)"),
+	            "THROW Invalid Input: Unsupported decimal type 'decimal(3,4)' in Hive type");
+	CHECK_EQUAL(ParsedType("decimal(10,)"),
+	            "THROW Invalid Input: Expected a number in Hive type 'decimal(10,)' at position 11");
+	CHECK_EQUAL(ParsedType("array<int"), "THROW Invalid Input: Expected '>' in Hive type 'array<int' at position 9");
+	CHECK_EQUAL(ParsedType("int x"),
+	            "THROW Invalid Input: Unexpected trailing characters in Hive type 'int x' at position 4");
+	CHECK_EQUAL(ParsedType(""), "THROW Invalid Input: Expected a type name in Hive type '' at position 0");
+	CHECK_EQUAL(ParsedType("struct<:int>"),
+	            "THROW Invalid Input: Expected a field name in Hive type 'struct<:int>' at position 7");
+	CHECK_EQUAL(ParsedType("struct<`a:int>"),
+	            "THROW Invalid Input: Unterminated quoted identifier in Hive type 'struct<`a:int>'");
+	CHECK_EQUAL(ParsedType("array<Interval>"),
+	            "THROW Not implemented: Hive type 'interval' (in 'array<Interval>') is not supported");
+	CHECK(ParsedType("decimal(99999999999999999999)").find("THROW") == 0);
+
+	CHECK(HiveType::SameColumnType("int", "INTEGER"));
+	CHECK(HiveType::SameColumnType("varchar(5)", "string"));
+	CHECK(HiveType::SameColumnType("decimal", "decimal(10,0)"));
+	CHECK(HiveType::SameColumnType("struct<a:int>", "struct<A:int>"));
+	CHECK(HiveType::SameColumnType("struct<\xc3\xa4:int>", "struct<\xc3\xa4:int>"));
+	CHECK(!HiveType::SameColumnType("struct<\xc3\xa4:int>", "struct<\xc3\x84:int>"));
+	CHECK(HiveType::SameColumnType("map<string,int>", "MAP < varchar(1) , integer >"));
+	CHECK(!HiveType::SameColumnType("int", "bigint"));
+	CHECK(!HiveType::SameColumnType("decimal(10,2)", "decimal(10,3)"));
+	CHECK(!HiveType::SameColumnType("struct<a:int>", "struct<b:int>"));
+	CHECK(!HiveType::SameColumnType("struct<a:int>", "struct<a:int,b:int>"));
+	CHECK(!HiveType::SameColumnType("array<int>", "map<int,int>"));
+	CHECK(HiveType::SameColumnType("uniontype<int, string>", "UNIONTYPE<int,string>"));
+	CHECK(!HiveType::SameColumnType("uniontype<int,string>", "uniontype<string,int>"));
+	CHECK(!HiveType::SameColumnType("int", "int x"));
+}
+
 void TestStatistics() {
 	auto stats = HiveBasicStatistics::FromParameters(
 	    {{"COLUMN_STATS_ACCURATE", R"({"BASIC_STATS":"true","COLUMN_STATS":{"a":"true","B":"TRUE","c":"false"}})"},
@@ -525,6 +697,37 @@ void TestAgainstDuckDB() {
 			compared++;
 		}
 	}
+	auto types = TypeCorpus();
+	vector<optional_ptr<const LogicalType>> logical_types;
+	vector<LogicalType> converted;
+	converted.reserve(types.size());
+	for (auto &type : types) {
+		try {
+			converted.push_back(HiveTypes::ToLogicalType(type));
+			logical_types.push_back(converted.back());
+		} catch (std::exception &) {
+			logical_types.push_back(nullptr);
+		}
+	}
+	for (idx_t a = 0; a < types.size(); a++) {
+		for (idx_t b = 0; b < types.size(); b++) {
+			if (!logical_types[a] || !logical_types[b]) {
+				continue;
+			}
+			auto same = *logical_types[a] == *logical_types[b];
+			if (HiveType::SameColumnType(types[a], types[b]) != same) {
+				fprintf(stderr, "SameColumnType('%s', '%s') disagrees with LogicalType equality\n",
+				        Printable(types[a]).c_str(), Printable(types[b]).c_str());
+				failures++;
+			}
+			compared++;
+		}
+	}
+	CHECK_EQUAL(HiveTypes::ToLogicalType("struct<a:array<decimal(4,2)>,b:map<string,timestamp>>").ToString(),
+	            "STRUCT(a DECIMAL(4,2)[], b MAP(VARCHAR, TIMESTAMP))");
+	CHECK_EQUAL(HiveTypes::ToLogicalType("struct<``:int>").ToString(), "TUPLE(INTEGER)");
+	CHECK(HiveTypes::ToLogicalType("variant") == LogicalType::VARIANT());
+	CHECK(HiveTypes::ToLogicalType("timestamptz") == LogicalType::TIMESTAMP_TZ);
 	printf("compared %llu results with DuckDB's\n", static_cast<unsigned long long>(compared));
 }
 #endif
@@ -537,6 +740,9 @@ void DumpParity() {
 	for (auto &value : UTF8Corpus()) {
 		printf("utf8 %s => %s %s\n", Printable(value).c_str(), UTF8Outcome(value).c_str(),
 		       Printable(FirstCharacter(value)).c_str());
+	}
+	for (auto &type : TypeCorpus()) {
+		printf("type %s => %s\n", Printable(type).c_str(), Printable(ParsedType(type)).c_str());
 	}
 	for (auto &value : PartitionValueCorpus()) {
 		printf("partition %s => %s %s %s\n", Printable(value).c_str(),
@@ -555,6 +761,7 @@ int main(int argc, char **argv) {
 	}
 	TestHelpers();
 	TestLocation();
+	TestTypes();
 	TestStatistics();
 	TestTimestampFormats();
 #ifndef HIVE_STANDALONE

@@ -423,7 +423,7 @@ optional_idx HivePartitionInfo::FindColumnTypeMismatch(const vector<HiveColumn> 
                                                        bool by_position) const {
 	for (idx_t i = 0; i < table_columns.size(); i++) {
 		auto partition_column = FindPartitionColumn(table_columns, i, by_position);
-		if (partition_column && !HiveTypes::SameColumnType(table_columns[i].type, partition_column->type)) {
+		if (partition_column && !HiveType::SameColumnType(table_columns[i].type, partition_column->type)) {
 			return i;
 		}
 	}

@@ -25,7 +25,7 @@
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 
-#include "hive/core/hive_types.hpp"
+#include "hive/core/hive_types_duckdb.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"

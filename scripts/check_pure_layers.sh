@@ -18,7 +18,10 @@ PURE_SOURCES=(
 	src/hive/core/hive_location.cpp
 	src/hive/core/hive_statistics.cpp
 	src/hive/core/hive_timestamp_formats.cpp
+	src/hive/core/hive_types.cpp
 )
+# DuckDB-bound halves the tests against libduckdb compare the pure ones with
+DUCKDB_SOURCES=(src/hive/core/hive_types_duckdb.cpp)
 PURE_HEADERS=(
 	src/include/hive/util
 	src/include/hive/core/helpers.hpp
@@ -27,9 +30,10 @@ PURE_HEADERS=(
 	src/include/hive/core/hive_statistics.hpp
 	src/include/hive/core/hive_table_format.hpp
 	src/include/hive/core/hive_timestamp_formats.hpp
+	src/include/hive/core/hive_types.hpp
 )
 
-for path in "${SHIM_SOURCES[@]}" "${PURE_SOURCES[@]}" "${PURE_HEADERS[@]}"; do
+for path in "${SHIM_SOURCES[@]}" "${PURE_SOURCES[@]}" "${PURE_HEADERS[@]}" "${DUCKDB_SOURCES[@]}"; do
 	if [ ! -e "$path" ]; then
 		echo "listed shared layer does not exist: $path"
 		exit 1
@@ -117,7 +121,7 @@ export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_container_overflow=0}"
 "$OUT/test_duckdb"
 DUCKDB_INCLUDES=(-Isrc/include -Iduckdb/src/include -Iduckdb/third_party/utf8proc/include)
 duckdb_objects=()
-for file in $pure_sources; do
+for file in $pure_sources "${DUCKDB_SOURCES[@]}"; do
 	duckdb_objects+=("$OUT/duckdb_$(echo "$file" | tr '/' '_').o")
 	"$CXX" "${CXXFLAGS[@]}" ${DUCKDB_FLAGS[@]+"${DUCKDB_FLAGS[@]}"} -Wno-unused-parameter "${DUCKDB_INCLUDES[@]}" -c \
 		"$file" -o "${duckdb_objects[-1]}"

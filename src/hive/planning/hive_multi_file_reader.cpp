@@ -61,7 +61,7 @@
 #include "duckdb/planner/sql_export_helpers.hpp"
 #include "hive/catalog/hive_catalog.hpp"
 #include "hive/catalog/hive_table.hpp"
-#include "hive/core/hive_types.hpp"
+#include "hive/core/hive_types_duckdb.hpp"
 #include "hive/functions/hive_reader_call.hpp"
 
 #include <numeric>

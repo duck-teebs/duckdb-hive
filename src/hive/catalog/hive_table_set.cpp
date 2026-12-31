@@ -8,7 +8,7 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 
-#include "hive/core/hive_types.hpp"
+#include "hive/core/hive_types_duckdb.hpp"
 #include "hive/metastore/hive_metastore.hpp"
 #include "hive/catalog/hive_catalog.hpp"
 #include "hive/catalog/hive_schema_entry.hpp"

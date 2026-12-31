@@ -11,7 +11,7 @@
 #include "duckdb/main/query_result.hpp"
 
 #include "hive/metastore/hive_metastore.hpp"
-#include "hive/core/hive_types.hpp"
+#include "hive/core/hive_types_duckdb.hpp"
 #include "hive/core/hive_location_duckdb.hpp"
 #include "hive/catalog/hive_catalog.hpp"
 #include "hive/catalog/hive_transaction.hpp"
