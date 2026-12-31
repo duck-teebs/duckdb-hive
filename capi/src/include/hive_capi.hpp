@@ -55,6 +55,8 @@ struct CsvOptions {
 	std::string null_string;
 	//! A SerDe table: fields are read as text and TRY_CAST, short rows padded, extra fields ignored
 	bool serde_text = false;
+	//! read_csv's parallel, unset for its default
+	std::optional<bool> parallel;
 };
 
 struct ScanSpec {

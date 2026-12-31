@@ -13,7 +13,8 @@ FROM hive_scan_c_api('db.t', metastore := 'meta.duckdb');
 ```
 
 Arguments: `root`, then `schema`, `partition_keys`, `partitions`, `format` (`parquet`, `csv`, `json`), `delim`,
-`quote`, `escape`, `header`, `nullstr`, `ignore_errors` as in `hive_scan`; `metastore` (a DuckDB-file metastore, the
+`quote`, `escape`, `header`, `nullstr`, `ignore_errors` as in `hive_scan`; `parallel` (read_csv's, `false` reads
+SerDe CSV files with quoted line breaks, as `SET hive_csv_parallel = false` does for the hive extension); `metastore` (a DuckDB-file metastore, the
 first argument is then `'db.table'`), and `listing`: `'files'` (default, the extension lists the partition
 directories and hands read_x the files with their size and modification time) or `'glob'` (read_x gets one glob per
 partition directory).

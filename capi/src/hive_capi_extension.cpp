@@ -21,12 +21,13 @@ enum PlanArgument : idx_t {
 	ARG_IGNORE_ERRORS,
 	ARG_METASTORE,
 	ARG_LISTING,
+	ARG_PARALLEL,
 	ARG_COUNT
 };
 
 const char *const PLAN_ARGUMENT_NAMES[] = {"root",          "schema",    "partition_keys", "partitions", "format",
                                            "delim",         "quote",     "escape",         "header",     "nullstr",
-                                           "ignore_errors", "metastore", "listing"};
+                                           "ignore_errors", "metastore", "listing",        "parallel"};
 
 auto TypeOf(const Value &value) -> LogicalTypeId {
 	return value.GetLogicalType().GetTypeId();
@@ -280,6 +281,9 @@ void PlanBind(ScalarFunction::BindInput &input) {
 		spec = SpecFromArguments(factory, args);
 	}
 	spec.listing = ParseListing(OptionalText(args[ARG_LISTING]));
+	if (auto parallel = OptionalBool(args[ARG_PARALLEL], "parallel")) {
+		spec.csv.parallel = *parallel;
+	}
 	auto plan = BuildPlan(context, std::move(spec));
 	auto id = PlanRegistry::Get().Add(plan);
 	input.SetBindData<PlanBindData>(PlanBindData {GenerateSQL(*plan, id)});

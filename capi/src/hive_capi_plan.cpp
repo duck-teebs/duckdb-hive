@@ -116,10 +116,14 @@ std::string ReaderOptions(const ScanSpec &spec, idx_t branch) {
 		add("allow_quoted_nulls", "false");
 		if (spec.csv.serde_text) {
 			add("null_padding", "true");
+			add("new_line", "['\\n', '\\r', '\\r\\n']");
 			add("column_count_mismatch", "'pad_and_truncate'");
 			add("escape_mode", "'anywhere'");
 			add("unescaped_quote", "'ignore'");
-			add("unterminated_quote", "'null_at_line_end'");
+			add("unterminated_quote", "'value'");
+		}
+		if (spec.csv.parallel) {
+			add("parallel", *spec.csv.parallel ? "true" : "false");
 		}
 		break;
 	case FileFormat::JSON:
