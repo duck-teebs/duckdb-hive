@@ -1255,7 +1255,7 @@ TableFunction BindHiveScan(ClientContext &context, shared_ptr<HiveScanInfo> scan
 			param_map["column_count_mismatch"] = Value("pad_and_truncate");
 			param_map["escape_mode"] = Value("anywhere");
 			param_map["unescaped_quote"] = Value("ignore");
-			param_map["unterminated_quote"] = Value("null_at_line_end");
+			param_map["unterminated_quote"] = Value("value");
 			if (!scan_info->csv_options.quote.empty()) {
 				// the parallel scanner refuses null_padding together with a quoted line break (hive_csv_parallel)
 				Value parallel;

@@ -1,5 +1,5 @@
 # name: test/sql/hive_metastore/text_filters.test
-# description: filters over CSV and JSON tables, which the text readers do not evaluate, and their line breaks
+# description: filters over CSV and JSON tables, which the text readers do not evaluate, and CSV line breaks
 # group: [hive_metastore]
 
 require parquet
@@ -129,6 +129,28 @@ query I
 SELECT id FROM hms.hms_text_filters.line_breaks WHERE v = 'c';
 ----
 3
+
+# a quoted line break is part of the field, a quote that never closes runs to the end of the file
+statement ok
+SET hive_csv_parallel = false;
+
+statement ok
+COPY (SELECT '1,"a' || chr(13) || chr(10) || 'b",x' || chr(10) || '2,plain,w' || chr(13) || '3,"open,y' || chr(10) || '4,z' AS line, 1 AS k)
+TO '{HIVE_WAREHOUSE}/hms_text_filters_quoted' (FORMAT csv, PARTITION_BY (k), OVERWRITE_OR_IGNORE, HEADER false, QUOTE '', ESCAPE '', DELIMITER chr(1));
+
+statement ok
+CREATE TABLE hms.hms_text_filters.quoted (id INTEGER, v VARCHAR, w VARCHAR)
+WITH (format = 'csv', quote = '"', location = '{HIVE_WAREHOUSE}/hms_text_filters_quoted/k=1');
+
+query ITT
+SELECT id, replace(replace(v, chr(13), '<CR>'), chr(10), '<LF>'), w FROM hms.hms_text_filters.quoted ORDER BY id;
+----
+1	a<CR><LF>b	x
+2	plain	w
+3	open,y<LF>4,z	NULL
+
+statement ok
+RESET hive_csv_parallel;
 
 statement ok
 DROP SCHEMA hms.hms_text_filters CASCADE;
