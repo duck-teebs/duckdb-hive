@@ -15,6 +15,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <fstream>
 
 namespace duckdb {
 
@@ -198,14 +199,13 @@ string Lower(const string &name) {
 
 //! An existing file must be a DuckDB database: its header has the magic bytes "DUCK" at offset 8
 void CheckDatabaseFile(const string &path) {
-	LocalFileSystem fs;
-	if (!fs.FileExists(path, nullptr)) {
+	std::ifstream file(path, std::ios::binary);
+	if (!file.is_open()) {
 		return;
 	}
-	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ, nullptr);
 	char header[12];
-	auto read = fs.Read(*handle, header, sizeof(header));
-	if (read != static_cast<int64_t>(sizeof(header)) || memcmp(header + 8, "DUCK", 4) != 0) {
+	file.read(header, sizeof(header));
+	if (file.gcount() != static_cast<std::streamsize>(sizeof(header)) || memcmp(header + 8, "DUCK", 4) != 0) {
 		throw IOException("Could not open the Hive metastore database '%s': it is not a DuckDB database file", path);
 	}
 }

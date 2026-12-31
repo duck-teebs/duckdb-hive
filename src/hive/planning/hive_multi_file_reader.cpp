@@ -5,6 +5,7 @@
 #include "hive/planning/stats/hive_stats.hpp"
 #include "hive/core/hive_log_types.hpp"
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
@@ -592,8 +593,9 @@ void HiveMultiFileList::ListPartitions(const vector<idx_t> &partition_indexes) c
 	// first error stops the listings not yet started and is thrown
 	vector<vector<OpenFileInfo>> listed(locations.size());
 	auto cached = CacheListings(client_context, *scan_info);
-	// as tasks on DuckDB's threads
-	TaskExecutor executor(client_context);
+	// as tasks on DuckDB's threads, not attached to the query: the list's lock is held here, while the query's progress
+	// takes its executor lock before the list's
+	TaskExecutor executor(TaskScheduler::GetScheduler(client_context));
 	vector<unique_ptr<BaseExecutorTask>> tasks;
 	for (idx_t i = 0; i < locations.size(); i++) {
 		tasks.push_back(make_uniq<ListPartitionTask>(executor, client_context, cached, locations[i], listed[i]));
@@ -1168,27 +1170,15 @@ static bool HasBinaryColumn(const HiveScanInfo &scan_info) {
 	return false;
 }
 
-static void HiveTextComplexFilterPushdown(ClientContext &context, LogicalGet &get,
-                                          optional_ptr<const FunctionData> bind_data,
-                                          vector<unique_ptr<Expression>> &filters) {
-	auto &multi_file_data = bind_data->Cast<MultiFileBindData>();
+//! The text readers evaluate no filters: only those on partition columns, constants per file, reach the scan
+static bool HiveTextSupportsPushdownType(const FunctionData &bind_data, idx_t column_index) {
+	auto &multi_file_data = bind_data.Cast<MultiFileBindData>();
 	auto &scan_info = multi_file_data.multi_file_reader->Cast<HiveMultiFileReader>().ScanInfo();
-	if (scan_info.format_pushdown_complex_filter) {
-		scan_info.format_pushdown_complex_filter(context, get, bind_data, filters);
+	if (column_index >= multi_file_data.columns.size()) {
+		return false;
 	}
-	// Occupy table_filters with an always-true filter: FilterPushdown then keeps every filter in the plan instead
-	// of converting it into table filters the text readers cannot apply (see InitializeReader). The join filters
-	// are unaffected: they attach to the scan at run time and prune the file list through the partition values.
-	if (!filters.empty() && !get.table_filters.HasFilters() && !get.GetColumnIds().empty()) {
-		auto &type = get.GetColumnType(get.GetColumnIds()[0]);
-		auto always_true = make_uniq<BoundConjunctionExpression>(
-		    ExpressionType::CONJUNCTION_OR,
-		    ExpressionFilter::CreateNullCheckExpression(make_uniq<BoundReferenceExpression>(type, 0ULL),
-		                                                ExpressionType::OPERATOR_IS_NULL),
-		    ExpressionFilter::CreateNullCheckExpression(make_uniq<BoundReferenceExpression>(type, 0ULL),
-		                                                ExpressionType::OPERATOR_IS_NOT_NULL));
-		get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(always_true)));
-	}
+	auto &name = multi_file_data.columns[column_index].name.GetIdentifierName();
+	return scan_info.GetPartitionKeyIndex(name) != DConstants::INVALID_INDEX;
 }
 
 //! The standard reader of a file format, which BindHiveScan wraps and HiveScanGetReaderCall names
@@ -1260,7 +1250,12 @@ TableFunction BindHiveScan(ClientContext &context, shared_ptr<HiveScanInfo> scan
 		if (scan_info->csv_options.serde_fields) {
 			// as the SerDes do: missing trailing fields are NULL and the fields beyond the last column are ignored
 			param_map["null_padding"] = Value::BOOLEAN(true);
-			param_map["strict_mode"] = Value::BOOLEAN(false);
+			// and as Hadoop's line reader: \n, \r and \r\n each end a record, in any mix
+			param_map["new_line"] = Value::LIST({Value("\\n"), Value("\\r"), Value("\\r\\n")});
+			param_map["column_count_mismatch"] = Value("pad_and_truncate");
+			param_map["escape_mode"] = Value("anywhere");
+			param_map["unescaped_quote"] = Value("ignore");
+			param_map["unterminated_quote"] = Value("value");
 			if (!scan_info->csv_options.quote.empty()) {
 				// the parallel scanner refuses null_padding together with a quoted line break (hive_csv_parallel)
 				Value parallel;
@@ -1314,12 +1309,10 @@ TableFunction BindHiveScan(ClientContext &context, shared_ptr<HiveScanInfo> scan
 	// the files are mapped onto the table's types (Bind), which a cast's type pushed into the reader would not change
 	scan_function.projection_expression_pushdown = nullptr;
 	if (IsTextFileFormat(scan_info->file_format)) {
-		// join filters prune partitions; every other filter stays in the plan (HiveTextComplexFilterPushdown), and
-		// the text readers never evaluate table filters (see InitializeReader)
-		scan_info->format_pushdown_complex_filter = scan_function.pushdown_complex_filter;
-		scan_function.pushdown_complex_filter = HiveTextComplexFilterPushdown;
+		// filters and join filters on partition columns skip files; filters on data columns stay in the plan
 		scan_function.filter_pushdown = true;
 		scan_function.filter_prune = false;
+		scan_function.supports_pushdown_type = HiveTextSupportsPushdownType;
 	}
 
 	vector<LogicalType> return_types;
@@ -1651,23 +1644,26 @@ unique_ptr<MultiFileList> HiveMultiFileList::DynamicFilterPushdown(MultiFileDyna
 	}
 	// join filters are optional filters, which pass every row as expressions: evaluate the filter they wrap instead
 	HivePartitionPruner pruner(HivePartitionFilterMode::TABLE_FILTER);
-	for (auto &entry : info.filters) {
-		auto primary_index = info.column_indexes[entry.GetIndex()].GetPrimaryIndex();
+	info.filters.VisitFilters([&](const TableFilter &table_filter, array_ptr<const ProjectionIndex> columns) {
+		if (columns.size() != 1) {
+			return;
+		}
+		auto primary_index = info.column_indexes[columns[0].GetIndex()].GetPrimaryIndex();
 		if (IsVirtualColumn(primary_index)) {
-			continue;
+			return;
 		}
 		auto key_index = scan.GetPartitionKeyIndex(info.column_names[primary_index].GetIdentifierName());
 		if (key_index == DConstants::INVALID_INDEX) {
-			continue;
+			return;
 		}
 		auto &filter =
-		    ExpressionFilter::GetExpressionFilter(entry.Filter(), "HiveMultiFileList::DynamicFilterPushdown");
+		    ExpressionFilter::GetExpressionFilter(table_filter, "HiveMultiFileList::DynamicFilterPushdown");
 		auto &type = info.column_types[primary_index];
 		auto column = pruner.KeyColumn(key_index, type);
 		pruner.AddFilter(ExpressionIterator::PreorderReplace<BoundReferenceExpression>(
 		    WithoutOptionalFilters(*filter.expr),
 		    [&](const BoundReferenceExpression &reference) { return reference.WithIndex(column); }));
-	}
+	});
 	if (pruner.FilterCount() == 0) {
 		return nullptr;
 	}
@@ -1820,10 +1816,6 @@ ReaderInitializeType HiveMultiFileReader::InitializeReader(MultiFileReaderData &
                                                            const vector<ColumnIndex> &global_column_ids,
                                                            optional_ptr<TableFilterSet> table_filters,
                                                            ClientContext &context, MultiFileGlobalState &gstate) {
-	if (IsTextFileFormat(ScanInfo().file_format)) {
-		// partition-column filters were applied by pruning the file list; nothing reaches read_csv/read_json
-		table_filters = nullptr;
-	}
 	auto result = MultiFileReader::InitializeReader(reader_data, bind_data, global_columns, global_column_ids,
 	                                                table_filters, context, gstate);
 	if (ScanInfo().file_format == HiveFileFormat::PARQUET) {

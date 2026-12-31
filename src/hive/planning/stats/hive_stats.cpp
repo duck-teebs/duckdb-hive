@@ -1,6 +1,7 @@
 #include "hive/planning/stats/hive_stats.hpp"
 #include "hive/core/hive_location.hpp"
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"

@@ -1,5 +1,6 @@
 #include "hive/functions/hive_repair_table.hpp"
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
