@@ -15,22 +15,29 @@ SHIM_SOURCES=(src/hive/util/standalone)
 # Sources and headers that must build without DuckDB, built standalone and against DuckDB
 PURE_SOURCES=(
 	src/hive/core/helpers.cpp
+	src/hive/core/hive_info.cpp
 	src/hive/core/hive_location.cpp
 	src/hive/core/hive_statistics.cpp
+	src/hive/core/hive_table_format.cpp
 	src/hive/core/hive_timestamp_formats.cpp
 	src/hive/core/hive_types.cpp
+	src/hive/core/readers/hive_csv_options.cpp
+	src/hive/core/readers/hive_json_options.cpp
 )
 # DuckDB-bound halves the tests against libduckdb compare the pure ones with
 DUCKDB_SOURCES=(src/hive/core/hive_types_duckdb.cpp)
 PURE_HEADERS=(
 	src/include/hive/util
 	src/include/hive/core/helpers.hpp
+	src/include/hive/core/hive_info.hpp
 	src/include/hive/core/hive_location.hpp
 	src/include/hive/core/hive_serde.hpp
 	src/include/hive/core/hive_statistics.hpp
 	src/include/hive/core/hive_table_format.hpp
 	src/include/hive/core/hive_timestamp_formats.hpp
 	src/include/hive/core/hive_types.hpp
+	src/include/hive/core/readers/hive_csv_options.hpp
+	src/include/hive/core/readers/hive_json_options.hpp
 )
 
 for path in "${SHIM_SOURCES[@]}" "${PURE_SOURCES[@]}" "${PURE_HEADERS[@]}" "${DUCKDB_SOURCES[@]}"; do

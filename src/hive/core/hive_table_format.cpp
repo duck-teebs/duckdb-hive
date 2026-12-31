@@ -1,10 +1,9 @@
 #include "hive/core/hive_table_format.hpp"
 
-#include "duckdb/common/string_util.hpp"
-
 #include "hive/core/hive_info.hpp"
+#include "hive/util/hive_string.hpp"
 
-namespace duckdb {
+namespace HIVE_NAMESPACE {
 
 //! The format the table parameters announce, UNKNOWN when they announce none
 static MetastoreFormat FromParameters(const HiveTableInfo &info) {
@@ -139,4 +138,4 @@ string MetastoreTableFormat::Describe(const HiveTableInfo &info) const {
 	return ToString();
 }
 
-} // namespace duckdb
+} // namespace HIVE_NAMESPACE

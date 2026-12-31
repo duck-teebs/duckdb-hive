@@ -11,6 +11,7 @@
 
 #ifndef HIVE_STANDALONE
 
+#include "duckdb/common/assert.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/helper.hpp"
@@ -32,6 +33,7 @@
 
 #else
 
+#include <cassert>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -47,6 +49,8 @@
 #include <vector>
 
 #define HIVE_NAMESPACE duckdb_hive
+
+#define D_ASSERT assert
 
 namespace duckdb_hive {
 

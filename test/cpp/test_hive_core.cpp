@@ -2,6 +2,7 @@
 // implementations of DuckDB behavior are also compared with DuckDB's
 
 #include "hive/core/helpers.hpp"
+#include "hive/core/hive_info.hpp"
 #include "hive/core/hive_location.hpp"
 #include "hive/core/hive_statistics.hpp"
 #include "hive/core/hive_timestamp_formats.hpp"
@@ -10,6 +11,7 @@
 #include "hive/util/hive_string.hpp"
 
 #ifndef HIVE_STANDALONE
+#include "duckdb/common/enums/file_compression_type.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
 #include "hive/core/hive_types_duckdb.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -584,6 +586,195 @@ void TestTypes() {
 	CHECK(!HiveType::SameColumnType("int", "int x"));
 }
 
+HiveTableInfo TextTable(const string &serde, const unordered_map<string, string> &serde_parameters) {
+	HiveTableInfo table;
+	table.schema_name = "db";
+	table.name = "t";
+	table.location = "s3://b/t";
+	table.input_format = "org.apache.hadoop.mapred.TextInputFormat";
+	table.serde_library = serde;
+	table.serde_parameters = serde_parameters;
+	table.columns = {{"a", "int", "", HiveSortOrder::UNSORTED}, {"b", "string", "", HiveSortOrder::UNSORTED}};
+	return table;
+}
+
+const char *LAZY_SIMPLE = "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe";
+const char *OPEN_CSV = "org.apache.hadoop.hive.serde2.OpenCSVSerde";
+
+string Delimiter(const unordered_map<string, string> &serde_parameters, const char *serde = LAZY_SIMPLE) {
+	return Outcome([&] { return TextTable(serde, serde_parameters).GetFieldDelimiter(); });
+}
+
+string TextCodec(const string &codec) {
+	auto table = TextTable(LAZY_SIMPLE, {});
+	table.parameters["write.compression"] = codec;
+	return Outcome([&] { return table.GetCodec(HiveFileFormat::CSV); });
+}
+
+string TextSupport(const HiveTableInfo &table, HiveFileFormat format = HiveFileFormat::CSV) {
+	return Outcome([&] {
+		table.CheckTextSerdeSupported(format);
+		return string("ok");
+	});
+}
+
+void TestTableInfo() {
+	CHECK_EQUAL(Delimiter({}), "[\x01]");
+	CHECK_EQUAL(Delimiter({{"field.delim", ","}}), "[,]");
+	CHECK_EQUAL(Delimiter({{"field.delim", "9"}}), "[\t]");
+	CHECK_EQUAL(Delimiter({{"field.delim", "44"}}), "[,]");
+	CHECK_EQUAL(Delimiter({{"field.delim", "1.5"}}), "[\x02]");
+	CHECK_EQUAL(Delimiter({{"field.delim", "-128"}}),
+	            "THROW Not implemented: Hive table 'db.t' has the field delimiter '-128', a byte DuckDB can not split "
+	            "fields on; only ASCII delimiters other than NUL and line breaks are supported");
+	CHECK_EQUAL(Delimiter({{"field.delim", "128"}}), "[1]");
+	CHECK_EQUAL(Delimiter({{"field.delim", "|;"}}), "[|]");
+	CHECK_EQUAL(Delimiter({{"serialization.format", "|"}}), "[|]");
+	CHECK_EQUAL(Delimiter({{"field.delim", "\n"}}),
+	            "THROW Not implemented: Hive table 'db.t' has the field delimiter '\n', a byte DuckDB can not split "
+	            "fields on; only ASCII delimiters other than NUL and line breaks are supported");
+	CHECK_EQUAL(Delimiter({{"field.delim", "\xc3\xa4"}}).substr(0, 21), "THROW Not implemented");
+	CHECK_EQUAL(Delimiter({{"field.delim", "\xff"}}),
+	            "THROW Invalid Input: Invalid unicode (byte sequence mismatch) detected in value construction");
+	CHECK_EQUAL(Delimiter({}, OPEN_CSV), "[,]");
+	CHECK_EQUAL(Delimiter({{"separatorChar", "\xc3\xa4x"}}, OPEN_CSV), "[\xc3\xa4]");
+	CHECK_EQUAL(Delimiter({{"separatorChar", "\xff"}}, OPEN_CSV),
+	            "THROW Invalid Input: Hive table 'db.t' has an invalid 'separatorChar' of '\xff', expected text");
+
+	auto skip = TextTable(LAZY_SIMPLE, {{"skip.header.line.count", " 2 "}});
+	CHECK(skip.GetHeaderLineCount() == 2);
+	skip.parameters["skip.header.line.count"] = "1e3";
+	CHECK(skip.GetHeaderLineCount() == 1000);
+	skip.parameters["skip.header.line.count"] = "-1";
+	CHECK_EQUAL(Outcome([&] { return std::to_string(skip.GetHeaderLineCount()); }),
+	            "THROW Invalid Input: Hive table 'db.t' has an invalid 'skip.header.line.count' of '-1', expected a "
+	            "non-negative number");
+	skip.parameters["skip.header.line.count"] = "2147483648";
+	CHECK(Outcome([&] { return std::to_string(skip.GetHeaderLineCount()); }).find("THROW Invalid Input") == 0);
+
+	CHECK_EQUAL(TextCodec(""), "[]");
+	CHECK_EQUAL(TextCodec("GZIP"), "[gzip]");
+	CHECK_EQUAL(TextCodec("zstd"), "[zstd]");
+	CHECK_EQUAL(TextCodec("None"), "[]");
+	CHECK_EQUAL(TextCodec("auto"), "[]");
+	CHECK_EQUAL(TextCodec("SNAPPY"), "THROW Not implemented: Can not write to Hive table 'db.t': it records snappy "
+	                                 "compression, DuckDB writes only gzip and zstd compressed csv and json files");
+	auto codecs = TextTable(LAZY_SIMPLE, {});
+	codecs.parameters = {{"compressionType", "gzip"}};
+	CHECK_EQUAL(codecs.GetCodec(HiveFileFormat::JSON), "gzip");
+	codecs.parameters = {{"write_compression", "ZSTD"}, {"compressionType", "gzip"}};
+	CHECK_EQUAL(codecs.GetCodec(HiveFileFormat::CSV), "zstd");
+	CHECK_EQUAL(codecs.GetCodec(HiveFileFormat::AVRO), "zstandard");
+	CHECK_EQUAL(codecs.GetCodec(HiveFileFormat::PARQUET), "zstd");
+	codecs.parameters = {{"parquet.compression", "NONE"}, {"avro.output.codec", "lz4"}};
+	CHECK_EQUAL(codecs.GetCodec(HiveFileFormat::PARQUET), "uncompressed");
+	CHECK(Outcome([&] { return codecs.GetCodec(HiveFileFormat::AVRO); }).find("THROW Not implemented") == 0);
+
+	auto csv = TextTable(OPEN_CSV, {{"separatorChar", ";"}, {"quoteChar", "'"}});
+	auto options = csv.GetCSVOptions();
+	CHECK_EQUAL(options.delimiter + options.quote + options.escape + options.field_escape, ";''\\");
+	CHECK_EQUAL(options.null_string, "\n");
+	CHECK(options.serde == HiveSerDe::OPEN_CSV && !options.null_for_invalid_data);
+	CHECK(options == csv.GetCSVOptions());
+	csv.serde_parameters["escapeChar"] = "\\";
+	CHECK(csv.GetCSVOptions() != options);
+	auto lazy = TextTable(LAZY_SIMPLE, {{"field.delim", "\t"}, {"timestamp.formats", "yyyy/MM/dd,millis"}});
+	auto lazy_options = lazy.GetCSVOptions();
+	CHECK_EQUAL(lazy_options.null_string, "\\N");
+	CHECK(lazy_options.timestamp_millis && lazy_options.timestamp_formats.size() == 1);
+	CHECK_EQUAL(TextSupport(lazy), "[ok]");
+	lazy.columns.push_back({"c", "array<int>", "", HiveSortOrder::UNSORTED});
+	CHECK_EQUAL(TextSupport(lazy), "THROW Not implemented: Hive table 'db.t' has the nested column 'c' (array<int>), "
+	                               "stored with collection delimiters, which DuckDB can not read or write");
+	CHECK_EQUAL(TextSupport(TextTable(LAZY_SIMPLE, {{"escape.delim", "\x01"}})),
+	            "THROW Not implemented: Hive table 'db.t' has its field delimiter as 'escape.delim', which DuckDB can "
+	            "not read or write");
+	CHECK_EQUAL(TextSupport(TextTable(LAZY_SIMPLE, {{"serialization.encoding", "latin1"}})),
+	            "THROW Not implemented: Hive table 'db.t' has the 'serialization.encoding' 'latin1' (DuckDB reads "
+	            "UTF-8), which DuckDB can not read or write");
+	CHECK_EQUAL(TextSupport(TextTable(LAZY_SIMPLE, {{"skip.footer.line.count", "1"}})),
+	            "THROW Not implemented: Hive table 'db.t' has 'skip.footer.line.count' set, which DuckDB can not read "
+	            "or write");
+	CHECK_EQUAL(TextSupport(TextTable(LAZY_SIMPLE, {{"skip.header.line.count", "1"}}), HiveFileFormat::JSON),
+	            "THROW Not implemented: Hive table 'db.t' has 'skip.header.line.count' set on JSON files, which DuckDB "
+	            "can not read or write");
+	CHECK_EQUAL(TextSupport(TextTable(OPEN_CSV, {{"quoteChar", "\xc3\xa4"}})),
+	            "THROW Not implemented: Hive table 'db.t' has a quoteChar or escapeChar of more than one byte, which "
+	            "DuckDB can not read or write");
+
+	auto json = TextTable("org.openx.data.jsonserde.JsonSerDe", {{"ignore.malformed.json", "TRUE"},
+	                                                             {"case.insensitive", "false"},
+	                                                             {"mapping.b", "x"},
+	                                                             {"mapping.a", "y"},
+	                                                             {"dots.in.keys", "true"}});
+	auto json_options = json.GetJSONOptions();
+	CHECK(json_options.ignore_errors && !json_options.case_insensitive_keys);
+	CHECK_EQUAL(StringUtil::Join(json_options.unsupported_properties, ","), "dots.in.keys,mapping.a,mapping.b");
+	auto hive_json = TextTable("org.apache.hive.hcatalog.data.JsonSerDe", {{"ignore.malformed.json", "true"}});
+	hive_json.parameters["timestamp.formats"] = "yyyy";
+	auto hive_json_options = hive_json.GetJSONOptions();
+	CHECK(!hive_json_options.ignore_errors && hive_json_options.case_insensitive_keys);
+	CHECK_EQUAL(StringUtil::Join(hive_json_options.unsupported_properties, ","), "timestamp.formats");
+
+	auto unknown = TextTable("com.example.CustomSerDe", {});
+	CHECK(Outcome([&] {
+		      return HiveFileFormatToString(unknown.GetFileFormat());
+	      }).find("THROW Not implemented: Hive table 'db.t' uses SerDe 'com.example.CustomSerDe'") == 0);
+	CHECK(HiveFileFormatFromString("PARQUET") == HiveFileFormat::PARQUET);
+	CHECK_EQUAL(Outcome([] { return HiveFileFormatToString(HiveFileFormatFromString("orc")); }),
+	            "THROW Binder: Unknown Hive file format 'orc', expected 'parquet', 'csv', 'json' or 'avro'");
+	CHECK(HiveTableTypeFromString("virtual_view") == HiveTableType::VIRTUAL_VIEW);
+	CHECK(HiveTableTypeFromString("MANAGED_TABLE") == HiveTableType::OTHER);
+
+	HiveTableInfo iceberg;
+	iceberg.parameters = {{"TABLE_TYPE", "iceberg"}};
+	CHECK_EQUAL(iceberg.GetFormat().ToString(), "ICEBERG");
+	HiveTableInfo hudi;
+	hudi.input_format = "org.apache.hudi.hadoop.HoodieParquetInputFormat";
+	CHECK_EQUAL(hudi.GetFormat().Describe(hudi),
+	            "HUDI (input format 'org.apache.hudi.hadoop.HoodieParquetInputFormat')");
+	HiveTableInfo none;
+	none.hive_table_type = "GOVERNED";
+	CHECK_EQUAL(none.GetFormat().Describe(none), "UNKNOWN (table type 'GOVERNED')");
+	CHECK(TextTable(LAZY_SIMPLE, {}).GetFormat().IsWritable(TextTable(LAZY_SIMPLE, {}), HiveFileFormat::CSV));
+	CHECK(!TextTable(LAZY_SIMPLE, {}).GetFormat().IsWritable(TextTable(LAZY_SIMPLE, {}), HiveFileFormat::PARQUET));
+	CHECK(MetastoreTableFormat::IsParameter("Metadata_Location"));
+
+	HiveTableInfo create;
+	create.file_format = HiveFileFormat::CSV;
+	create.serde_library = OPEN_CSV;
+	create.serde_parameters = {{"separatorChar", "|"}};
+	create.description = "about";
+	auto created = create.ForCreate();
+	CHECK(created.table_type == HiveTableType::EXTERNAL_TABLE && created.parameters["delimiter"] == "|");
+	CHECK(created.parameters["comment"] == "about" && created.parameters["EXTERNAL"] == "TRUE");
+
+	HiveTableInfo bucketed;
+	bucketed.bucket_columns = {"a", "b"};
+	bucketed.number_of_buckets = 4;
+	bucketed.sort_columns = {{"a", "", "", HiveSortOrder::DESCENDING}};
+	CHECK(bucketed.IsBucketed());
+	CHECK_EQUAL(bucketed.DescribeBucketing(), "clustered by (a, b) into 4 buckets, sorted by (a DESC)");
+
+	HivePartitionInfo partition;
+	partition.partition_columns = {{"B", "varchar(3)", "", HiveSortOrder::UNSORTED},
+	                               {"a", "bigint", "", HiveSortOrder::UNSORTED}};
+	auto columns = TextTable(LAZY_SIMPLE, {}).columns;
+	CHECK(partition.FindColumnTypeMismatch(columns, false) == optional_idx(0));
+	CHECK(partition.FindColumnTypeMismatch(columns, true) == optional_idx(0));
+	partition.partition_columns[1].type = "INTEGER";
+	CHECK(!partition.FindColumnTypeMismatch(columns, false).IsValid());
+	CHECK(partition.FindPartitionColumn(columns, 1, false)->type == "varchar(3)");
+
+	HiveViewInfo view;
+	view.database_name = "db";
+	view.secure = true;
+	unordered_map<string, string> view_parameters {{"duckdb_view_column_alias_list", "true"}, {"keep", "1"}};
+	view.SetParameters(view_parameters);
+	CHECK(view_parameters.size() == 5 && view_parameters["duckdb_view_secure"] == "true" &&
+	      !view_parameters.count("duckdb_view_column_alias_list"));
+}
+
 void TestStatistics() {
 	auto stats = HiveBasicStatistics::FromParameters(
 	    {{"COLUMN_STATS_ACCURATE", R"({"BASIC_STATS":"true","COLUMN_STATS":{"a":"true","B":"TRUE","c":"false"}})"},
@@ -697,6 +888,25 @@ void TestAgainstDuckDB() {
 			compared++;
 		}
 	}
+	auto codecs = Combinations("gzAUtoNe_", 4);
+	vector<string> named {"gzip", "GZIP",        "zstd",         "ZsTd",   "none",  "NONE", "infer",
+	                      "Auto", "auto_detect", "uncompressed", "snappy", "bzip2", "lz4",  " gzip"};
+	codecs.insert(codecs.end(), named.begin(), named.end());
+	for (auto &codec : codecs) {
+		auto expected = string("[]");
+		if (!codec.empty()) {
+			FileCompressionType compression(codec);
+			expected = "[" + string(compression.IsCompressed() ? compression.ToString() : "") + "]";
+			if (compression.IsCompressed() && compression != FileCompressionType::GZIP &&
+			    compression != FileCompressionType::ZSTD) {
+				expected = "THROW Not implemented: Can not write to Hive table 'db.t': it records " +
+				           compression.ToString() +
+				           " compression, DuckDB writes only gzip and zstd compressed csv and json files";
+			}
+		}
+		CHECK_EQUAL(TextCodec(codec), expected);
+		compared++;
+	}
 	auto types = TypeCorpus();
 	vector<optional_ptr<const LogicalType>> logical_types;
 	vector<LogicalType> converted;
@@ -761,6 +971,7 @@ int main(int argc, char **argv) {
 	}
 	TestHelpers();
 	TestLocation();
+	TestTableInfo();
 	TestTypes();
 	TestStatistics();
 	TestTimestampFormats();
