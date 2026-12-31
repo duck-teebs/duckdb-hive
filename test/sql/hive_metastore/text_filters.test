@@ -108,5 +108,27 @@ EXECUTE text_filter(10, 1);
 ----
 2
 
+# as Hadoop's line reader, \n, \r and \r\n all end a record, mixed in one file
+statement ok
+COPY (SELECT '1,a' || chr(13) || chr(10) || '2,b' || chr(10) || '3,c' || chr(13) || '4,d' AS line, 1 AS k)
+TO '{HIVE_WAREHOUSE}/hms_text_filters_line_breaks' (FORMAT csv, PARTITION_BY (k), OVERWRITE_OR_IGNORE, HEADER false, QUOTE '', ESCAPE '', DELIMITER chr(1));
+
+statement ok
+CREATE TABLE hms.hms_text_filters.line_breaks (id INTEGER, v VARCHAR)
+WITH (format = 'csv', location = '{HIVE_WAREHOUSE}/hms_text_filters_line_breaks/k=1');
+
+query IT
+SELECT * FROM hms.hms_text_filters.line_breaks ORDER BY id;
+----
+1	a
+2	b
+3	c
+4	d
+
+query I
+SELECT id FROM hms.hms_text_filters.line_breaks WHERE v = 'c';
+----
+3
+
 statement ok
 DROP SCHEMA hms.hms_text_filters CASCADE;

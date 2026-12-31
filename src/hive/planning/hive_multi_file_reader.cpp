@@ -1249,7 +1249,8 @@ TableFunction BindHiveScan(ClientContext &context, shared_ptr<HiveScanInfo> scan
 		if (scan_info->csv_options.serde_fields) {
 			// as the SerDes do: missing trailing fields are NULL and the fields beyond the last column are ignored
 			param_map["null_padding"] = Value::BOOLEAN(true);
-			// strict_mode was removed from core (8fab2b167b6); the lenient SerDe reading is spelled out by rule
+			// and as Hadoop's line reader: \n, \r and \r\n each end a record, in any mix
+			param_map["new_line"] = Value::LIST({Value("\\n"), Value("\\r"), Value("\\r\\n")});
 			param_map["column_count_mismatch"] = Value("pad_and_truncate");
 			param_map["escape_mode"] = Value("anywhere");
 			param_map["unescaped_quote"] = Value("ignore");
