@@ -57,17 +57,96 @@ if [ -n "$violations" ]; then
 	exit 1
 fi
 
-# What the preprocessor actually includes, so no spelling of an include path gets around the check above
+# Include directives the traces below can not see through
+directives="$(grep -rnE '^[[:space:]]*#[[:space:]]*((include_next|import|embed)([[:space:]]|$)|include[[:space:]]*[^<"[:space:]])' \
+	"${SHIM_SOURCES[@]}" "${PURE_SOURCES[@]}" "${PURE_HEADERS[@]}" --include='*.cpp' --include='*.hpp' || [ $? -eq 1 ])"
+if [ -n "$directives" ]; then
+	echo "computed includes are not allowed in a shared layer:"
+	echo "$directives"
+	exit 1
+fi
+
+# Only the shim depends on the build: the code of a conditional block is outside the checks whenever it is skipped
+conditional="$(find "${PURE_SOURCES[@]}" "${PURE_HEADERS[@]}" \( -name '*.cpp' -o -name '*.hpp' \) \
+	-not -path 'src/include/hive/util/*' -exec grep -nHE '^[[:space:]]*#[[:space:]]*(if|elif|else)' {} + | sort ||
+	[ $? -eq 1 ])"
+if [ -n "$conditional" ]; then
+	echo "preprocessor conditionals are not allowed in a shared layer outside hive/util:"
+	echo "$conditional"
+	exit 1
+fi
+
+# The shim is headers and standalone sources only, so the scans below see all of it
+others="$(find src/include/hive/util "${SHIM_SOURCES[@]}" -type f -not -name '*.hpp' -not -name '*.cpp')"
+if [ -n "$others" ]; then
+	echo "hive/util may hold only .hpp headers and .cpp sources:"
+	echo "$others"
+	exit 1
+fi
+
+# whose own includes, in any branch, are DuckDB's, the shim's or system headers
+shim_includes="$(grep -rnE '^[[:space:]]*#[[:space:]]*include[[:space:]]*("|<hive/)' src/include/hive/util "${SHIM_SOURCES[@]}" \
+	--include='*.cpp' --include='*.hpp' | grep -vE ':[[:space:]]*#[[:space:]]*include[[:space:]]*"(duckdb|hive/util)/' ||
+	[ $? -eq 1 ])"
+if [ -n "$shim_includes" ]; then
+	echo "hive/util may include only DuckDB, hive/util and system headers:"
+	echo "$shim_includes"
+	exit 1
+fi
+
+# What the preprocessor actually includes, so no spelling of an include path gets around the check above; traced with
+# the flags of the build but its warnings, as a header on its own warns about #pragma once
+TRACE_FLAGS=()
+for flag in "${CXXFLAGS[@]}"; do
+	if [[ "$flag" != -W* ]]; then
+		TRACE_FLAGS+=("$flag")
+	fi
+done
 duckdb_dir="$(cd duckdb && pwd -P)"
+repo_dir="$(pwd -P)"
+listed="$(find "${PURE_SOURCES[@]}" "${PURE_HEADERS[@]}" \( -name '*.cpp' -o -name '*.hpp' \) -exec realpath {} + | sort)"
 while IFS= read -r file; do
 	while IFS= read -r dependency; do
-		if [[ "$(realpath "$dependency")" == "$duckdb_dir"/* ]]; then
+		dependency="$(realpath "$dependency")"
+		if [[ "$dependency" == "$duckdb_dir"/* ]]; then
 			echo "$file includes $dependency from DuckDB"
 			exit 1
 		fi
-	done < <("$CXX" -std=c++17 -DHIVE_STANDALONE -Isrc/include -x c++ -fsyntax-only -H "$file" 2>&1 >/dev/null |
+		if [[ "$dependency" == "$repo_dir"/* ]] && ! grep -qxF "$dependency" <<<"$listed"; then
+			echo "$file includes $dependency, which is not a listed shared layer"
+			exit 1
+		fi
+	done < <("$CXX" "${TRACE_FLAGS[@]}" -DHIVE_STANDALONE -Isrc/include -x c++ -fsyntax-only -H "$file" 2>&1 >/dev/null |
 		sed -n 's/^\.\.* //p')
 done < <(find "${SHIM_SOURCES[@]}" "${PURE_SOURCES[@]}" "${PURE_HEADERS[@]}" \( -name '*.cpp' -o -name '*.hpp' \) | sort)
+
+# Against DuckDB, a shared layer reaches DuckDB only through hive/util
+DUCKDB_INCLUDES=(-Isrc/include -Iduckdb/src/include -Iduckdb/third_party/utf8proc/include)
+util_dir="$(cd src/include/hive/util && pwd -P)"
+while IFS= read -r file; do
+	if ! trace="$("$CXX" "${TRACE_FLAGS[@]}" "${DUCKDB_INCLUDES[@]}" -x c++ -fsyntax-only -H "$file" 2>&1 >/dev/null)"; then
+		echo "$trace"
+		echo "$file does not compile against DuckDB"
+		exit 1
+	fi
+	parents=("$(realpath "$file")")
+	while IFS= read -r line; do
+		dots="${line%% *}"
+		dependency="$(realpath "${line#* }")"
+		parents[${#dots}]="$dependency"
+		parent="${parents[$((${#dots} - 1))]}"
+		if [[ "$dependency" == "$duckdb_dir"/* && "$parent" != "$duckdb_dir"/* && "$parent" != "$util_dir"/* ]]; then
+			echo "$file reaches $dependency from DuckDB through $parent, not hive/util"
+			exit 1
+		fi
+		if [[ "$dependency" == "$repo_dir"/* && "$dependency" != "$duckdb_dir"/* ]] &&
+			! grep -qxF "$dependency" <<<"$listed"; then
+			echo "$file includes $dependency, which is not a listed shared layer"
+			exit 1
+		fi
+	done < <(grep -E '^\.+ ' <<<"$trace")
+done < <(find "${PURE_SOURCES[@]}" "${PURE_HEADERS[@]}" \( -name '*.cpp' -o -name '*.hpp' \) | sort)
+echo "shared layers reach DuckDB only through hive/util"
 
 headers="$(find "${PURE_HEADERS[@]}" -name '*.hpp' | sort)"
 for header in $headers; do
@@ -126,7 +205,6 @@ echo "the same tests against $LIBDUCKDB"
 	-o "$OUT/test_duckdb"
 export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_container_overflow=0}"
 "$OUT/test_duckdb"
-DUCKDB_INCLUDES=(-Isrc/include -Iduckdb/src/include -Iduckdb/third_party/utf8proc/include)
 duckdb_objects=()
 for file in $pure_sources "${DUCKDB_SOURCES[@]}"; do
 	duckdb_objects+=("$OUT/duckdb_$(echo "$file" | tr '/' '_').o")
