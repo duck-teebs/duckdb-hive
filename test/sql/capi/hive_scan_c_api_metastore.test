@@ -1,0 +1,143 @@
+# name: test/sql/capi/hive_scan_c_api_metastore.test
+# description: hive_scan_c_api over a metastore kept in a DuckDB file: the table, its partitions and their locations
+# group: [capi]
+
+require parquet
+
+require hive_capi
+
+statement ok
+COPY (SELECT id, 'str' || id AS s, id % 4 AS part FROM range(100) r(id) WHERE id % 4 < 3)
+TO '__TEST_DIR__/ms_p' (FORMAT parquet, PARTITION_BY (part), WRITE_PARTITION_COLUMNS false);
+
+# creates the parent directory
+statement ok
+COPY (SELECT 1 AS x) TO '__TEST_DIR__/ms_custom' (FORMAT csv, PER_THREAD_OUTPUT true);
+
+statement ok
+COPY (SELECT id, 'str' || id AS s FROM range(100) r(id) WHERE id % 4 = 3) TO '__TEST_DIR__/ms_custom/d=p3' (FORMAT parquet, PER_THREAD_OUTPUT true);
+
+statement ok
+COPY (SELECT id, 'str' || id AS s, id % 2 AS part FROM range(10) r(id))
+TO '__TEST_DIR__/ms_c' (FORMAT csv, HEADER true, PARTITION_BY (part), WRITE_PARTITION_COLUMNS false);
+
+statement ok
+COPY (SELECT id FROM range(5) r(id)) TO '__TEST_DIR__/ms_flat' (FORMAT parquet, PER_THREAD_OUTPUT true);
+
+# the tables the hive extension keeps a DuckDB-file metastore in, with the columns hive_scan_c_api reads
+statement ok
+ATTACH '__TEST_DIR__/ms.duckdb' AS ms;
+
+statement ok
+CREATE TABLE ms.tbls (db_name VARCHAR, tbl_name VARCHAR, tbl_type VARCHAR, parameters MAP(VARCHAR, VARCHAR),
+    location VARCHAR, input_format VARCHAR, serde_lib VARCHAR, serde_params MAP(VARCHAR, VARCHAR),
+    cols STRUCT(name VARCHAR, type VARCHAR, comment VARCHAR)[],
+    partition_keys STRUCT(name VARCHAR, type VARCHAR, comment VARCHAR)[]);
+
+statement ok
+CREATE TABLE ms.partitions (db_name VARCHAR, tbl_name VARCHAR, part_key VARCHAR, part_values VARCHAR[], location VARCHAR);
+
+statement ok
+INSERT INTO ms.tbls VALUES
+('db', 'p', 'EXTERNAL_TABLE', MAP {'numRows': '100', 'COLUMN_STATS_ACCURATE': '{"BASIC_STATS":"true"}'},
+ '__TEST_DIR__/ms_p', 'org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat',
+ 'org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe', MAP {},
+ [{'name': 'id', 'type': 'bigint', 'comment': ''}, {'name': 's', 'type': 'string', 'comment': ''}],
+ [{'name': 'part', 'type': 'int', 'comment': ''}]),
+('db', 'c', 'EXTERNAL_TABLE', MAP {'skip.header.line.count': '1'},
+ '__TEST_DIR__/ms_c', 'org.apache.hadoop.mapred.TextInputFormat',
+ 'org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe', MAP {'field.delim': ','},
+ [{'name': 'id', 'type': 'bigint', 'comment': ''}, {'name': 's', 'type': 'string', 'comment': ''}],
+ [{'name': 'part', 'type': 'int', 'comment': ''}]),
+('db', 'flat', 'EXTERNAL_TABLE', MAP {}, '__TEST_DIR__/ms_flat',
+ 'org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat',
+ 'org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe', MAP {},
+ [{'name': 'id', 'type': 'bigint', 'comment': ''}], []),
+('db', 'orc', 'EXTERNAL_TABLE', MAP {}, '__TEST_DIR__/ms_orc', 'org.apache.hadoop.hive.ql.io.orc.OrcInputFormat',
+ 'org.apache.hadoop.hive.ql.io.orc.OrcSerde', MAP {}, [{'name': 'id', 'type': 'bigint', 'comment': ''}], []),
+('db', 'v', 'VIRTUAL_VIEW', MAP {}, NULL, NULL, NULL, MAP {}, [{'name': 'id', 'type': 'bigint', 'comment': ''}], []);
+
+statement ok
+INSERT INTO ms.partitions VALUES
+('db', 'p', '0', ['0'], '__TEST_DIR__/ms_p/part=0'),
+('db', 'p', '1', ['1'], '__TEST_DIR__/ms_p/part=1'),
+('db', 'p', '2', ['2'], '__TEST_DIR__/ms_p/part=2'),
+('db', 'p', '3', ['3'], '__TEST_DIR__/ms_custom/d=p3'),
+('db', 'c', '0', ['0'], '__TEST_DIR__/ms_c/part=0'),
+('db', 'c', '1', ['1'], '__TEST_DIR__/ms_c/part=1');
+
+statement ok
+DETACH ms;
+
+foreach listing files glob
+
+query III
+SELECT part, count(*), sum(id)
+FROM hive_scan_c_api('db.p', metastore := '__TEST_DIR__/ms.duckdb', listing := '${listing}')
+GROUP BY ALL ORDER BY ALL
+----
+0	25	1200
+1	25	1225
+2	25	1250
+3	25	1275
+
+query II
+SELECT count(*), sum(id)
+FROM hive_scan_c_api('db.p', metastore := '__TEST_DIR__/ms.duckdb', listing := '${listing}')
+WHERE part = 3 AND s LIKE 'str%'
+----
+25	1275
+
+# LazySimpleSerDe text: the fields are read as text and converted to the column types
+query IIII
+SELECT part, count(*), sum(id), typeof(any_value(id))
+FROM hive_scan_c_api('db.c', metastore := '__TEST_DIR__/ms.duckdb', listing := '${listing}')
+GROUP BY ALL ORDER BY ALL
+----
+0	5	20	BIGINT
+1	5	25	BIGINT
+
+query II
+SELECT count(*), sum(id) FROM hive_scan_c_api('db.flat', metastore := '__TEST_DIR__/ms.duckdb', listing := '${listing}')
+----
+5	10
+
+endloop
+
+# the columns are those of the table, partition keys last
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM hive_scan_c_api('db.p', metastore := '__TEST_DIR__/ms.duckdb'))
+----
+id	BIGINT
+s	VARCHAR
+part	INTEGER
+
+statement error
+SELECT * FROM hive_scan_c_api('db.nope', metastore := '__TEST_DIR__/ms.duckdb')
+----
+table 'db.nope' does not exist in metastore
+
+statement error
+SELECT * FROM hive_scan_c_api('nodot', metastore := '__TEST_DIR__/ms.duckdb')
+----
+the first argument is the table as 'db.table'
+
+statement error
+SELECT * FROM hive_scan_c_api('db.v', metastore := '__TEST_DIR__/ms.duckdb')
+----
+is a view, not a table
+
+statement error
+SELECT * FROM hive_scan_c_api('db.orc', metastore := '__TEST_DIR__/ms.duckdb')
+----
+has a storage format it does not read
+
+statement error
+SELECT * FROM hive_scan_c_api('db.p', metastore := '__TEST_DIR__/ms.duckdb', schema := {id: 'BIGINT'})
+----
+'schema' comes from the metastore, it can not be given with 'metastore'
+
+statement error
+SELECT * FROM hive_scan_c_api('db.p', metastore := '__TEST_DIR__/does_not_exist.duckdb')
+----
+does_not_exist.duckdb

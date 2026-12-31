@@ -1,0 +1,21 @@
+# name: test/sql/capi/hive_scan_c_api_json.test
+# description: hive_scan_c_api over newline-delimited JSON files
+# group: [capi]
+
+require json
+
+require hive_capi
+
+# json, one object per line
+statement ok
+COPY (SELECT id, id % 2 AS part FROM range(6) r(id))
+TO '__TEST_DIR__/capi_json' (FORMAT json, PARTITION_BY (part), WRITE_PARTITION_COLUMNS false);
+
+query II
+SELECT part, sum(id)
+FROM hive_scan_c_api('__TEST_DIR__/capi_json', schema := {id: 'BIGINT', part: 'INTEGER'},
+    partitions := [{part: 0}, {part: 1}], format := 'json')
+GROUP BY ALL ORDER BY ALL
+----
+0	6
+1	9

@@ -1,0 +1,51 @@
+# name: test/sql/capi/hive_scan_c_api_hive_interop.test
+# description: hive_scan_c_api reads the tables the hive extension writes into a DuckDB-file metastore
+# group: [capi]
+
+require parquet
+
+require hive
+
+require hive_capi
+
+statement ok
+ATTACH '__TEST_DIR__/interop_meta.duckdb' AS hms (TYPE hive, DEFAULT_LOCATION '__TEST_DIR__/interop_wh');
+
+statement ok
+CREATE SCHEMA hms.s;
+
+statement ok
+CREATE TABLE hms.s.t (id INTEGER, name VARCHAR, k INTEGER) PARTITIONED BY (k);
+
+statement ok
+INSERT INTO hms.s.t SELECT i, 'n' || i, i % 3 FROM range(30) r(i);
+
+statement ok
+CREATE TABLE hms.s.c (id INTEGER, name VARCHAR, k VARCHAR) PARTITIONED BY (k) WITH (format = 'csv');
+
+statement ok
+INSERT INTO hms.s.c VALUES (1, 'a b', 'x y'), (2, NULL, 'x y'), (3, 'c', NULL);
+
+query III
+SELECT k, count(*), sum(id) FROM hms.s.t GROUP BY ALL ORDER BY ALL
+----
+0	10	135
+1	10	145
+2	10	155
+
+statement ok
+DETACH hms;
+
+query III
+SELECT k, count(*), sum(id) FROM hive_scan_c_api('s.t', metastore := '__TEST_DIR__/interop_meta.duckdb') GROUP BY ALL ORDER BY ALL
+----
+0	10	135
+1	10	145
+2	10	155
+
+query III
+SELECT id, name, k FROM hive_scan_c_api('s.c', metastore := '__TEST_DIR__/interop_meta.duckdb') ORDER BY id
+----
+1	a b	x y
+2	NULL	x y
+3	c	NULL

@@ -5,6 +5,11 @@ duckdb_extension_load(hive
     LOAD_TESTS
 )
 
+# hive_scan_c_api: hive_scan written against DuckDB's C++ API only, loadable next to the hive extension
+duckdb_extension_load(hive_capi
+    SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/capi
+)
+
 # Avro backed Hive tables (AvroSerDe) are read with read_avro from the avro extension, which the hive extension loads
 # when it reads such a table. Pinned to the hash the duckdb submodule pins in .github/config/extensions/avro.cmake
 if (NOT MINGW)
