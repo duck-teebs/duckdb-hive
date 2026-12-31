@@ -1,5 +1,5 @@
 #include "hive/planning/stats/hive_stats.hpp"
-#include "hive/core/hive_location.hpp"
+#include "hive/core/hive_location_duckdb.hpp"
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/file_system.hpp"

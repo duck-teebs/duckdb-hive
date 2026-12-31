@@ -15,12 +15,14 @@ SHIM_SOURCES=(src/hive/util/standalone)
 # Sources and headers that must build without DuckDB, built standalone and against DuckDB
 PURE_SOURCES=(
 	src/hive/core/helpers.cpp
+	src/hive/core/hive_location.cpp
 	src/hive/core/hive_statistics.cpp
 	src/hive/core/hive_timestamp_formats.cpp
 )
 PURE_HEADERS=(
 	src/include/hive/util
 	src/include/hive/core/helpers.hpp
+	src/include/hive/core/hive_location.hpp
 	src/include/hive/core/hive_serde.hpp
 	src/include/hive/core/hive_statistics.hpp
 	src/include/hive/core/hive_table_format.hpp

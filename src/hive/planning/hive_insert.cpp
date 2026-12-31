@@ -32,7 +32,7 @@
 #include "hive/catalog/hive_table.hpp"
 #include "hive/catalog/hive_transaction.hpp"
 #include "hive/core/hive_types.hpp"
-#include "hive/core/hive_location.hpp"
+#include "hive/core/hive_location_duckdb.hpp"
 #include "hive/execution/hive_written_files.hpp"
 #include "hive/execution/hive_copy.hpp"
 

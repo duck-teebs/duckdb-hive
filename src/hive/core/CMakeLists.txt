@@ -6,6 +6,7 @@ add_library_unity(
   helpers.cpp
   hive_info.cpp
   hive_location.cpp
+  hive_location_duckdb.cpp
   hive_log_types.cpp
   hive_statistics.cpp
   hive_table_format.cpp

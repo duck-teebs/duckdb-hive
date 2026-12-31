@@ -2,12 +2,14 @@
 // implementations of DuckDB behavior are also compared with DuckDB's
 
 #include "hive/core/helpers.hpp"
+#include "hive/core/hive_location.hpp"
 #include "hive/core/hive_statistics.hpp"
 #include "hive/core/hive_timestamp_formats.hpp"
 #include "hive/util/hive_exception.hpp"
 #include "hive/util/hive_string.hpp"
 
 #ifndef HIVE_STANDALONE
+#include "duckdb/common/hive_partitioning.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "utf8proc_wrapper.hpp"
 #endif
@@ -271,6 +273,145 @@ void TestHelpers() {
 	CHECK_EQUAL(UTF8Outcome("\xf8\x88\x80\x80\x80"), "Invalid unicode (byte sequence mismatch) detected in x");
 }
 
+vector<string> PartitionValueCorpus() {
+	vector<string> result;
+	for (idx_t i = 0; i < 65536; i++) {
+		result.push_back(string(1, static_cast<char>(i >> 8)) + static_cast<char>(i & 0xFF));
+	}
+	for (idx_t i = 0; i < 256; i++) {
+		result.push_back(string(1, static_cast<char>(i)));
+		result.push_back("a" + string(1, static_cast<char>(i)) + "b");
+	}
+	vector<string> extra {"",
+	                      "plain",
+	                      "a b",
+	                      "a+b",
+	                      "a/b",
+	                      "a\\b",
+	                      "k=v",
+	                      "100%",
+	                      "%",
+	                      "%%",
+	                      "%4",
+	                      "%41",
+	                      "%%41",
+	                      "%4g",
+	                      "%g4",
+	                      "%2F",
+	                      "%2f",
+	                      "%3D",
+	                      "%00",
+	                      "a%20b",
+	                      "%C3%A4",
+	                      "%c3%a4",
+	                      "%C3",
+	                      "%C3%",
+	                      "%C3%A",
+	                      "%FF",
+	                      "%ED%A0%80",
+	                      "%F0%9F%98%80",
+	                      "%E2%82%AC%",
+	                      "x%41",
+	                      "%41%",
+	                      "\xc3\xa4",
+	                      "\xe2\x82\xac \xf0\x9f\x98\x80",
+	                      "\xff",
+	                      "\xc3",
+	                      "line\nbreak\r\t",
+	                      "quote\"'`",
+	                      "#?&*[]{}()<>|^$!@,;:",
+	                      "..",
+	                      ".",
+	                      "-_~.",
+	                      "__HIVE_DEFAULT_PARTITION__",
+	                      "__hive_default_partition__",
+	                      "__Hive_Default_Partition__",
+	                      "__HIVE_DEFAULT_PARTITION",
+	                      "__HIVE_DEFAULT_PARTITION__x",
+	                      " __HIVE_DEFAULT_PARTITION__",
+	                      "%5F_HIVE_DEFAULT_PARTITION__",
+	                      "%5f_hive_default_partition__",
+	                      "NULL",
+	                      "null",
+	                      string(1000, '%'),
+	                      string(3000, 'a') + "/" + string(3000, '\xc3')};
+	result.insert(result.end(), extra.begin(), extra.end());
+	return result;
+}
+
+void TestLocation() {
+	CHECK_EQUAL(ComparableLocation("S3A://Bucket/key//"), "s3://Bucket/key");
+	CHECK_EQUAL(ComparableLocation("s3n://b/k"), "s3://b/k");
+	CHECK_EQUAL(ComparableLocation("S3://b/k/"), "s3://b/k");
+	CHECK_EQUAL(ComparableLocation("gs://b/k/"), "gs://b/k");
+	CHECK_EQUAL(ComparableLocation("/"), "");
+	CHECK_EQUAL(ComparableLocation("s3"), "s3");
+	CHECK(LocationsOverlap("s3://b/t", "s3://b/t/p=1"));
+	CHECK(LocationsOverlap("s3://b/t/p=1", "s3://b/t"));
+	CHECK(LocationsOverlap("s3://b/t", "s3://b/t"));
+	CHECK(!LocationsOverlap("s3://b/t", "s3://b/t2"));
+
+	CHECK_EQUAL(HivePartitionEscape("a b/c=d%\xc3\xa4-_~.Z9"), "a%20b%2Fc%3Dd%25%C3%A4-_~.Z9");
+	CHECK_EQUAL(HivePartitionEscape(string("\0\x7f", 2)), "%00%7F");
+	CHECK_EQUAL(HivePartitionEscapeValue("__HIVE_DEFAULT_PARTITION__"), "%5F_HIVE_DEFAULT_PARTITION__");
+	CHECK_EQUAL(HivePartitionEscapeValue("__hive_default_partition__"), "%5F_hive_default_partition__");
+	CHECK_EQUAL(HivePartitionEscapeValue("__HIVE_DEFAULT_PARTITION__ "), "__HIVE_DEFAULT_PARTITION__%20");
+	CHECK_EQUAL(HivePartitionUnescape("a%20b%2fc%3D%C3%A4%c3%a4"), "a b/c=\xc3\xa4\xc3\xa4");
+	CHECK_EQUAL(HivePartitionUnescape("%%41%4%4g%"), "%A%4%4g%");
+	CHECK_EQUAL(HivePartitionUnescape("+"), "+");
+	CHECK_EQUAL(HivePartitionUnescape("%00"), string("\0", 1));
+	CHECK_EQUAL(Outcome([] { return HivePartitionUnescape("x%FF"); }),
+	            "THROW Invalid Input: Failed to decode string \"x%FF\" using URL decoding - decoded value is invalid "
+	            "UTF8");
+	CHECK_EQUAL(Outcome([] { return HivePartitionUnescape("%C3"); }),
+	            "THROW Invalid Input: Failed to decode string \"%C3\" using URL decoding - decoded value is invalid "
+	            "UTF8");
+	CHECK_EQUAL(Outcome([] { return HivePartitionUnescape("\xff"); }),
+	            "THROW Invalid Input: Failed to decode string \"\xff\" using URL decoding - decoded value is invalid "
+	            "UTF8");
+	CHECK_EQUAL(Outcome([] { return HivePartitionUnescape("100%"); }), "[100%]");
+
+	CHECK_EQUAL(HivePartitionComponent("dt", "2024-01-01 10:00"), "dt=2024-01-01%2010%3A00");
+	CHECK_EQUAL(HivePartitionComponent("a b", "__HIVE_DEFAULT_PARTITION__"), "a%20b=__HIVE_DEFAULT_PARTITION__");
+	CHECK_EQUAL(HivePartitionComponent("k", "__hive_default_partition__"), "k=%5F_hive_default_partition__");
+	CHECK_EQUAL(HivePartitionComponent("k", ""), "k=");
+	CHECK_EQUAL(HivePartitionComponent("", "="), "=%3D");
+	for (auto &value : PartitionValueCorpus()) {
+		string message;
+		if (!CheckUTF8(value, "x", message)) {
+			continue;
+		}
+		string key;
+		string parsed;
+		CHECK(ParseHivePartitionComponent(HivePartitionComponent(value, value), key, parsed));
+		CHECK_EQUAL(key, value);
+		CHECK_EQUAL(parsed, value);
+	}
+	string key;
+	string value;
+	CHECK(!ParseHivePartitionComponent("novalue", key, value));
+	CHECK(ParseHivePartitionComponent("k%3D=v=w%2F", key, value));
+	CHECK_EQUAL(key + "|" + value, "k=|v=w/");
+	CHECK(ParseHivePartitionComponent("=", key, value));
+	CHECK_EQUAL(key + "|" + value, "|");
+	CHECK_EQUAL(Outcome([&] { return std::to_string(ParseHivePartitionComponent("k=%FF", key, value)); }),
+	            "THROW Invalid Input: Failed to decode string \"%FF\" using URL decoding - decoded value is invalid "
+	            "UTF8");
+
+	CHECK(IsDataFilePath("s3://b/t/p=1/f.parquet", "s3://b/t"));
+	CHECK(IsDataFilePath("s3a://b/t/p=1/f.parquet", "S3://b/t/"));
+	CHECK(!IsDataFilePath("s3://b/t", "s3://b/t"));
+	CHECK(!IsDataFilePath("s3://b/t/", "s3://b/t"));
+	CHECK(!IsDataFilePath("s3://b/t2/f", "s3://b/t"));
+	CHECK(!IsDataFilePath("s3://b/t/_SUCCESS", "s3://b/t"));
+	CHECK(!IsDataFilePath("s3://b/t/.hidden/f", "s3://b/t"));
+	CHECK(!IsDataFilePath("s3://b/t/p=1/_tmp/f", "s3://b/t"));
+	CHECK(!IsDataFilePath("s3://b/t//f", "s3://b/t"));
+	CHECK(!IsDataFilePath("s3://b/t/p=1_$folder$", "s3://b/t"));
+	CHECK(IsDataFilePath("s3://b/_t/f", "s3://b/_t"));
+	CHECK(IsDataFilePath("/tmp/w/t/f_1", "/tmp/w/t/"));
+}
+
 void TestStatistics() {
 	auto stats = HiveBasicStatistics::FromParameters(
 	    {{"COLUMN_STATS_ACCURATE", R"({"BASIC_STATS":"true","COLUMN_STATS":{"a":"true","B":"TRUE","c":"false"}})"},
@@ -366,6 +507,24 @@ void TestAgainstDuckDB() {
 		}
 		compared++;
 	}
+	for (auto &value : PartitionValueCorpus()) {
+		CHECK_EQUAL(HivePartitionEscape(value), HivePartitioning::Escape(value));
+		CHECK_EQUAL(HivePartitionEscapeValue(value), HivePartitioning::EscapeValue(value));
+		CHECK_EQUAL(Outcome([&] { return HivePartitionUnescape(value); }),
+		            Outcome([&] { return HivePartitioning::Unescape(value); }));
+		auto component =
+		    value == HivePartitioning::DEFAULT_PARTITION_NAME ? value : HivePartitioning::EscapeValue(value);
+		CHECK_EQUAL(HivePartitionComponent(value, value), HivePartitioning::Escape(value) + "=" + component);
+		compared += 4;
+	}
+	for (idx_t i = 0; i < 65536; i++) {
+		string encoded {'%', static_cast<char>(i >> 8), static_cast<char>(i & 0xFF)};
+		for (auto &text : {encoded, encoded + "x", "%C3" + encoded, encoded + "%A4"}) {
+			CHECK_EQUAL(Outcome([&] { return HivePartitionUnescape(text); }),
+			            Outcome([&] { return HivePartitioning::Unescape(text); }));
+			compared++;
+		}
+	}
 	printf("compared %llu results with DuckDB's\n", static_cast<unsigned long long>(compared));
 }
 #endif
@@ -379,6 +538,12 @@ void DumpParity() {
 		printf("utf8 %s => %s %s\n", Printable(value).c_str(), UTF8Outcome(value).c_str(),
 		       Printable(FirstCharacter(value)).c_str());
 	}
+	for (auto &value : PartitionValueCorpus()) {
+		printf("partition %s => %s %s %s\n", Printable(value).c_str(),
+		       Printable(HivePartitionEscapeValue(value)).c_str(),
+		       Printable(HivePartitionComponent(value, value)).c_str(),
+		       Printable(Outcome([&] { return HivePartitionUnescape(value); })).c_str());
+	}
 }
 
 } // namespace
@@ -389,6 +554,7 @@ int main(int argc, char **argv) {
 		return 0;
 	}
 	TestHelpers();
+	TestLocation();
 	TestStatistics();
 	TestTimestampFormats();
 #ifndef HIVE_STANDALONE

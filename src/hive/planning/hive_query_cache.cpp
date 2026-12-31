@@ -1,6 +1,6 @@
 #include "hive/planning/hive_query_cache.hpp"
 
-#include "hive/core/hive_location.hpp"
+#include "hive/core/hive_location_duckdb.hpp"
 #include "hive/core/hive_types.hpp"
 
 #include "duckdb/common/file_system.hpp"

@@ -1,5 +1,5 @@
 #include "hive/planning/hive_multi_file_reader.hpp"
-#include "hive/core/hive_location.hpp"
+#include "hive/core/hive_location_duckdb.hpp"
 #include "hive/planning/hive_partition_pruner.hpp"
 #include "hive/planning/hive_query_cache.hpp"
 #include "hive/planning/stats/hive_stats.hpp"

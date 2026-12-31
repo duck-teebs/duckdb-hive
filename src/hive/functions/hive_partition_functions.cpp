@@ -12,7 +12,7 @@
 
 #include "hive/metastore/hive_metastore.hpp"
 #include "hive/core/hive_types.hpp"
-#include "hive/core/hive_location.hpp"
+#include "hive/core/hive_location_duckdb.hpp"
 #include "hive/catalog/hive_catalog.hpp"
 #include "hive/catalog/hive_transaction.hpp"
 #include "hive/catalog/hive_schema_entry.hpp"
