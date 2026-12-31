@@ -27,6 +27,10 @@ test-hive-duckdb:
 test-hms:
 	ASAN_OPTIONS=detect_container_overflow=0 ./build/$(TEST_BUILD)/test/unittest --test-config test/configs/local_hms.json 'test/sql/*'
 
+# The layers shared with a C-API build must build without DuckDB (scripts/check_pure_layers.sh)
+check-pure-layers:
+	BUILD=$(TEST_BUILD) ./scripts/check_pure_layers.sh
+
 # Interop with Apache Hive's engine (test/sql/interop): a Hive Metastore and a HiveServer2 from
 # scripts/hive_interop/docker-compose.yml (start them with `make hive-interop-fixture` first). Hive writes the tables
 # verify_read reads (scripts/hive_interop/seed), and reads the tables verify_write writes, comparing its results to
