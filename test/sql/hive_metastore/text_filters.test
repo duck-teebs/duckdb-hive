@@ -1,0 +1,156 @@
+# name: test/sql/hive_metastore/text_filters.test
+# description: filters over CSV and JSON tables, which the text readers do not evaluate, and CSV line breaks
+# group: [hive_metastore]
+
+require parquet
+
+require json
+
+require hive
+
+require-env HIVE_METASTORE_URI
+
+require-env HIVE_WAREHOUSE
+
+statement ok
+ATTACH '{HIVE_METASTORE_URI}' AS hms (TYPE hive, DEFAULT_LOCATION '{HIVE_WAREHOUSE}');
+
+statement ok
+DROP SCHEMA IF EXISTS hms.hms_text_filters CASCADE;
+
+statement ok
+CREATE SCHEMA hms.hms_text_filters;
+
+statement ok
+CREATE TABLE hms.hms_text_filters.c (id INTEGER, v VARCHAR) WITH (format = 'csv');
+
+statement ok
+INSERT INTO hms.hms_text_filters.c VALUES (1, 'a'), (2, 'b'), (3, NULL);
+
+query IT
+SELECT * FROM hms.hms_text_filters.c WHERE id = 2;
+----
+2	b
+
+query I
+SELECT id FROM hms.hms_text_filters.c WHERE v IS NULL OR v LIKE 'a%' ORDER BY id;
+----
+1
+3
+
+query I
+SELECT count(*) FROM hms.hms_text_filters.c WHERE id > 1 AND v = 'b';
+----
+1
+
+statement ok
+CREATE TABLE hms.hms_text_filters.j (id INTEGER, v VARCHAR) WITH (format = 'json');
+
+statement ok
+INSERT INTO hms.hms_text_filters.j VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+query IT
+SELECT * FROM hms.hms_text_filters.j WHERE id = 2 OR v = 'c' ORDER BY id;
+----
+2	b
+3	c
+
+query I
+SELECT count(*) FROM hms.hms_text_filters.j WHERE id IN (1, 3);
+----
+2
+
+# filters on partition columns skip files, filters on data columns stay in the plan
+statement ok
+CREATE TABLE hms.hms_text_filters.p (id INTEGER, v VARCHAR, d INTEGER) PARTITIONED BY (d) WITH (format = 'csv');
+
+statement ok
+INSERT INTO hms.hms_text_filters.p VALUES (1, 'a', 10), (2, 'b', 10), (3, 'c', 20), (4, 'd', 30);
+
+query ITI
+SELECT * FROM hms.hms_text_filters.p WHERE d = 20;
+----
+3	c	20
+
+query I
+SELECT id FROM hms.hms_text_filters.p WHERE d >= 20 AND id < 4;
+----
+3
+
+query I
+SELECT id FROM hms.hms_text_filters.p WHERE d = 10 OR id = 4 ORDER BY id;
+----
+1
+2
+4
+
+query I
+SELECT id FROM hms.hms_text_filters.p WHERE v = 'b';
+----
+2
+
+query I
+SELECT p.id FROM hms.hms_text_filters.p p JOIN (VALUES (20), (30)) t(d) USING (d) ORDER BY p.id;
+----
+3
+4
+
+query I
+SELECT p.id FROM hms.hms_text_filters.p p JOIN (VALUES ('c')) t(v) USING (v);
+----
+3
+
+statement ok
+PREPARE text_filter AS SELECT id FROM hms.hms_text_filters.p WHERE d = $1 AND id > $2 ORDER BY id;
+
+query I
+EXECUTE text_filter(10, 1);
+----
+2
+
+# as Hadoop's line reader, \n, \r and \r\n all end a record, mixed in one file
+statement ok
+COPY (SELECT '1,a' || chr(13) || chr(10) || '2,b' || chr(10) || '3,c' || chr(13) || '4,d' AS line, 1 AS k)
+TO '{HIVE_WAREHOUSE}/hms_text_filters_line_breaks' (FORMAT csv, PARTITION_BY (k), OVERWRITE_OR_IGNORE, HEADER false, QUOTE '', ESCAPE '', DELIMITER chr(1));
+
+statement ok
+CREATE TABLE hms.hms_text_filters.line_breaks (id INTEGER, v VARCHAR)
+WITH (format = 'csv', location = '{HIVE_WAREHOUSE}/hms_text_filters_line_breaks/k=1');
+
+query IT
+SELECT * FROM hms.hms_text_filters.line_breaks ORDER BY id;
+----
+1	a
+2	b
+3	c
+4	d
+
+query I
+SELECT id FROM hms.hms_text_filters.line_breaks WHERE v = 'c';
+----
+3
+
+# a quoted line break is part of the field, a quote that never closes runs to the end of the file
+statement ok
+SET hive_csv_parallel = false;
+
+statement ok
+COPY (SELECT '1,"a' || chr(13) || chr(10) || 'b",x' || chr(10) || '2,plain,w' || chr(13) || '3,"open,y' || chr(10) || '4,z' AS line, 1 AS k)
+TO '{HIVE_WAREHOUSE}/hms_text_filters_quoted' (FORMAT csv, PARTITION_BY (k), OVERWRITE_OR_IGNORE, HEADER false, QUOTE '', ESCAPE '', DELIMITER chr(1));
+
+statement ok
+CREATE TABLE hms.hms_text_filters.quoted (id INTEGER, v VARCHAR, w VARCHAR)
+WITH (format = 'csv', quote = '"', location = '{HIVE_WAREHOUSE}/hms_text_filters_quoted/k=1');
+
+query ITT
+SELECT id, replace(replace(v, chr(13), '<CR>'), chr(10), '<LF>'), w FROM hms.hms_text_filters.quoted ORDER BY id;
+----
+1	a<CR><LF>b	x
+2	plain	w
+3	open,y<LF>4,z	NULL
+
+statement ok
+RESET hive_csv_parallel;
+
+statement ok
+DROP SCHEMA hms.hms_text_filters CASCADE;
