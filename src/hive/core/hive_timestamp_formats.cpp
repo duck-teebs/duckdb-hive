@@ -1,8 +1,8 @@
 #include "hive/core/hive_timestamp_formats.hpp"
 
-#include "duckdb/common/string_util.hpp"
+#include "hive/util/hive_string.hpp"
 
-namespace duckdb {
+namespace HIVE_NAMESPACE {
 
 bool JodaPatternToStrptime(const string &pattern, string &result) {
 	result.clear();
@@ -118,4 +118,4 @@ HiveTimestampFormats HiveTimestampFormats::Parse(const string &property) {
 	return result;
 }
 
-} // namespace duckdb
+} // namespace HIVE_NAMESPACE

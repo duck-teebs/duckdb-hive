@@ -1,9 +1,8 @@
 #pragma once
 
-#include "duckdb/common/string.hpp"
-#include "duckdb/common/typedefs.hpp"
+#include "hive/util/hive_common.hpp"
 
-namespace duckdb {
+namespace HIVE_NAMESPACE {
 struct HiveTableInfo;
 enum class HiveFileFormat : uint8_t;
 
@@ -44,4 +43,4 @@ public:
 	string Describe(const HiveTableInfo &info) const;
 };
 
-} // namespace duckdb
+} // namespace HIVE_NAMESPACE
