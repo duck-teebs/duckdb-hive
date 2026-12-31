@@ -1169,27 +1169,15 @@ static bool HasBinaryColumn(const HiveScanInfo &scan_info) {
 	return false;
 }
 
-static void HiveTextComplexFilterPushdown(ClientContext &context, LogicalGet &get,
-                                          optional_ptr<const FunctionData> bind_data,
-                                          vector<unique_ptr<Expression>> &filters) {
-	auto &multi_file_data = bind_data->Cast<MultiFileBindData>();
+//! The text readers evaluate no filters: only those on partition columns, constants per file, reach the scan
+static bool HiveTextSupportsPushdownType(const FunctionData &bind_data, idx_t column_index) {
+	auto &multi_file_data = bind_data.Cast<MultiFileBindData>();
 	auto &scan_info = multi_file_data.multi_file_reader->Cast<HiveMultiFileReader>().ScanInfo();
-	if (scan_info.format_pushdown_complex_filter) {
-		scan_info.format_pushdown_complex_filter(context, get, bind_data, filters);
+	if (column_index >= multi_file_data.columns.size()) {
+		return false;
 	}
-	// Occupy table_filters with an always-true filter: FilterPushdown then keeps every filter in the plan instead
-	// of converting it into table filters the text readers cannot apply (see InitializeReader). The join filters
-	// are unaffected: they attach to the scan at run time and prune the file list through the partition values.
-	if (!filters.empty() && !get.table_filters.HasFilters() && !get.GetColumnIds().empty()) {
-		auto &type = get.GetColumnType(get.GetColumnIds()[0]);
-		auto always_true = make_uniq<BoundConjunctionExpression>(
-		    ExpressionType::CONJUNCTION_OR,
-		    ExpressionFilter::CreateNullCheckExpression(make_uniq<BoundReferenceExpression>(type, 0ULL),
-		                                                ExpressionType::OPERATOR_IS_NULL),
-		    ExpressionFilter::CreateNullCheckExpression(make_uniq<BoundReferenceExpression>(type, 0ULL),
-		                                                ExpressionType::OPERATOR_IS_NOT_NULL));
-		get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(always_true)));
-	}
+	auto &name = multi_file_data.columns[column_index].name.GetIdentifierName();
+	return scan_info.GetPartitionKeyIndex(name) != DConstants::INVALID_INDEX;
 }
 
 //! The standard reader of a file format, which BindHiveScan wraps and HiveScanGetReaderCall names
@@ -1319,12 +1307,10 @@ TableFunction BindHiveScan(ClientContext &context, shared_ptr<HiveScanInfo> scan
 	// the files are mapped onto the table's types (Bind), which a cast's type pushed into the reader would not change
 	scan_function.projection_expression_pushdown = nullptr;
 	if (IsTextFileFormat(scan_info->file_format)) {
-		// join filters prune partitions; every other filter stays in the plan (HiveTextComplexFilterPushdown), and
-		// the text readers never evaluate table filters (see InitializeReader)
-		scan_info->format_pushdown_complex_filter = scan_function.pushdown_complex_filter;
-		scan_function.pushdown_complex_filter = HiveTextComplexFilterPushdown;
+		// filters and join filters on partition columns skip files; filters on data columns stay in the plan
 		scan_function.filter_pushdown = true;
 		scan_function.filter_prune = false;
+		scan_function.supports_pushdown_type = HiveTextSupportsPushdownType;
 	}
 
 	vector<LogicalType> return_types;
@@ -1828,10 +1814,6 @@ ReaderInitializeType HiveMultiFileReader::InitializeReader(MultiFileReaderData &
                                                            const vector<ColumnIndex> &global_column_ids,
                                                            optional_ptr<TableFilterSet> table_filters,
                                                            ClientContext &context, MultiFileGlobalState &gstate) {
-	if (IsTextFileFormat(ScanInfo().file_format)) {
-		// partition-column filters were applied by pruning the file list; nothing reaches read_csv/read_json
-		table_filters = nullptr;
-	}
 	auto result = MultiFileReader::InitializeReader(reader_data, bind_data, global_columns, global_column_ids,
 	                                                table_filters, context, gstate);
 	if (ScanInfo().file_format == HiveFileFormat::PARQUET) {
