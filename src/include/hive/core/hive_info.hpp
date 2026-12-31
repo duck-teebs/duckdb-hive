@@ -1,21 +1,13 @@
 #pragma once
 
-#include "duckdb/common/enums/file_compression_type.hpp"
-#include "duckdb/common/optional_idx.hpp"
-#include "duckdb/common/optional_ptr.hpp"
-#include "duckdb/common/shared_ptr.hpp"
-#include "duckdb/common/string.hpp"
-#include "duckdb/common/typedefs.hpp"
-#include "duckdb/common/vector.hpp"
-#include "duckdb/common/unordered_map.hpp"
-
 #include "hive/core/hive_table_format.hpp"
 #include "hive/core/hive_serde.hpp"
 #include "hive/core/hive_statistics.hpp"
 #include "hive/core/readers/hive_csv_options.hpp"
 #include "hive/core/readers/hive_json_options.hpp"
+#include "hive/util/hive_common.hpp"
 
-namespace duckdb {
+namespace HIVE_NAMESPACE {
 
 //! A table / partition as the metastore returned it, kept with the projection so that a write can be built from it
 //! instead of fetching the object again. Each metastore derives its own.
@@ -136,12 +128,10 @@ public:
 	bool TryGetProperty(const string &key, string &result) const;
 	//! separatorChar for OpenCSVSerde, else field.delim, serialization.format or '\001'
 	string GetFieldDelimiter() const;
-	//! The codec to write a csv / json table's files with (write.compression, else write_compression, else
-	//! compressionType), uncompressed when the table names none; throws for a codec DuckDB can not write. Files are
-	//! read with the codec their extension says, whatever the table records.
-	FileCompressionType GetTextCompression() const;
 	//! The codec the table records for its files, as DuckDB's writer for 'format' names it ('null' for an uncompressed
-	//! avro file), empty when it records none; throws for a codec DuckDB can not write
+	//! avro file), empty when it records none; throws for a codec DuckDB can not write. A csv / json table's codec is
+	//! write.compression, else write_compression, else compressionType; files are read with the codec their extension
+	//! says, whatever the table records.
 	string GetCodec(HiveFileFormat format) const;
 	//! The format's codec parameter 'key', else write_compression, empty when the table records neither
 	string GetCodecParameter(const string &key) const;
@@ -235,4 +225,4 @@ struct HivePartitionDetails : public HivePartitionInfo {
 	shared_ptr<const HiveFetchedPartition> fetched;
 };
 
-} // namespace duckdb
+} // namespace HIVE_NAMESPACE

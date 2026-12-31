@@ -4,13 +4,10 @@
 #include "hive/core/helpers.hpp"
 #include "hive/core/hive_timestamp_formats.hpp"
 
-#include "duckdb/common/exception.hpp"
-#include "duckdb/common/exception/binder_exception.hpp"
-#include "duckdb/common/limits.hpp"
-#include "duckdb/common/numeric_utils.hpp"
-#include "duckdb/common/string_util.hpp"
+#include "hive/util/hive_exception.hpp"
+#include "hive/util/hive_string.hpp"
 
-namespace duckdb {
+namespace HIVE_NAMESPACE {
 
 string HiveTableInfo::GetParameter(const string &key) const {
 	for (auto &entry : parameters) {
@@ -214,7 +211,7 @@ idx_t HiveTableInfo::GetCountProperty(const string &key) const {
 		throw InvalidInputException("Hive table '%s.%s' has an invalid '%s' of '%s', expected a non-negative number",
 		                            schema_name, name, key, value);
 	}
-	return NumericCast<idx_t>(count);
+	return static_cast<idx_t>(count);
 }
 
 idx_t HiveTableInfo::GetHeaderLineCount() const {
@@ -276,22 +273,14 @@ string HiveTableInfo::GetCodecParameter(const string &key) const {
 	return codec.empty() ? GetParameter("write_compression") : codec;
 }
 
-FileCompressionType HiveTableInfo::GetTextCompression() const {
-	auto codec = GetCodecParameter("write.compression");
-	if (codec.empty()) {
-		codec = GetParameter("compressionType");
+//! A codec name as DuckDB's FileCompressionType reads it, empty for none
+static string TextCodec(const string &codec) {
+	auto result = StringUtil::Lower(codec);
+	if (result.empty() || result == "none" || result == "uncompressed" || result == "infer" || result == "auto" ||
+	    result == "auto_detect") {
+		return string();
 	}
-	if (codec.empty()) {
-		return FileCompressionType::AUTO_DETECT;
-	}
-	FileCompressionType compression(codec);
-	if (compression.IsCompressed() && compression != FileCompressionType::GZIP &&
-	    compression != FileCompressionType::ZSTD) {
-		throw NotImplementedException("Can not write to Hive table '%s.%s': it records %s compression, DuckDB writes "
-		                              "only gzip and zstd compressed csv and json files",
-		                              schema_name, name, compression.ToString());
-	}
-	return compression;
+	return result;
 }
 
 string HiveTableInfo::GetCodec(HiveFileFormat format) const {
@@ -319,8 +308,17 @@ string HiveTableInfo::GetCodec(HiveFileFormat format) const {
 	}
 	case HiveFileFormat::CSV:
 	case HiveFileFormat::JSON: {
-		auto compression = GetTextCompression();
-		return compression.IsCompressed() ? compression.ToString() : string();
+		auto codec = GetCodecParameter("write.compression");
+		if (codec.empty()) {
+			codec = GetParameter("compressionType");
+		}
+		auto compression = TextCodec(codec);
+		if (!compression.empty() && compression != "gzip" && compression != "zstd") {
+			throw NotImplementedException("Can not write to Hive table '%s.%s': it records %s compression, DuckDB "
+			                              "writes only gzip and zstd compressed csv and json files",
+			                              schema_name, name, compression);
+		}
+		return compression;
 	}
 	}
 	throw InternalException("Unknown Hive file format");
@@ -423,7 +421,7 @@ optional_idx HivePartitionInfo::FindColumnTypeMismatch(const vector<HiveColumn> 
                                                        bool by_position) const {
 	for (idx_t i = 0; i < table_columns.size(); i++) {
 		auto partition_column = FindPartitionColumn(table_columns, i, by_position);
-		if (partition_column && !HiveTypes::SameColumnType(table_columns[i].type, partition_column->type)) {
+		if (partition_column && !HiveType::SameColumnType(table_columns[i].type, partition_column->type)) {
 			return i;
 		}
 	}
@@ -492,4 +490,4 @@ void HiveViewInfo::SetParameters(unordered_map<string, string> &parameters) cons
 	}
 }
 
-} // namespace duckdb
+} // namespace HIVE_NAMESPACE

@@ -20,7 +20,7 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 
 #include "hive/functions/hive_functions.hpp"
-#include "hive/core/hive_types.hpp"
+#include "hive/core/hive_types_duckdb.hpp"
 #include "hive/metastore/hive_metastore.hpp"
 #include "hive/catalog/hive_catalog.hpp"
 #include "hive/catalog/hive_schema_entry.hpp"

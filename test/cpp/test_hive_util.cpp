@@ -245,6 +245,7 @@ void TestContainers() {
 	map["Key"] = 1;
 	map["KEY"] = 2;
 	CHECK(map.size() == 1 && map["key"] == 2);
+	D_ASSERT(map.size() == 1);
 	case_insensitive_set_t names {"a", "A", "b"};
 	CHECK(names.size() == 2 && names.count("B") == 1);
 	optional_idx index;

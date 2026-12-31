@@ -1,0 +1,64 @@
+# name: test/sql/hive_metastore/scan_serialization.test
+# description: plans over csv and json tables keep the reader options through a serialization round trip
+# group: [hive_metastore]
+
+require json
+
+require hive
+
+require-env HIVE_METASTORE_URI
+
+require-env HIVE_WAREHOUSE
+
+statement ok
+ATTACH '{HIVE_METASTORE_URI}' AS hms (TYPE hive, DEFAULT_LOCATION '{HIVE_WAREHOUSE}');
+
+statement ok
+DROP SCHEMA IF EXISTS hms.hms_scan_serialization CASCADE;
+
+statement ok
+CREATE SCHEMA hms.hms_scan_serialization;
+
+statement ok
+CREATE TABLE hms.hms_scan_serialization.lazy (id INTEGER, v VARCHAR, t TIMESTAMP) WITH (format = 'csv');
+
+statement ok
+CREATE TABLE hms.hms_scan_serialization.quoted (id INTEGER, v VARCHAR) WITH (format = 'csv', quote = '"');
+
+statement ok
+CREATE TABLE hms.hms_scan_serialization.j (id INTEGER, v VARCHAR) WITH (format = 'json');
+
+statement ok
+INSERT INTO hms.hms_scan_serialization.lazy VALUES (1, 'a', TIMESTAMP '2026-01-01 10:00:00'), (2, NULL, NULL);
+
+statement ok
+INSERT INTO hms.hms_scan_serialization.quoted VALUES (1, 'b,c'), (2, '');
+
+statement ok
+INSERT INTO hms.hms_scan_serialization.j VALUES (1, 'x');
+
+statement ok
+SET debug_verify_serializer = true;
+
+query ITT
+SELECT * FROM hms.hms_scan_serialization.lazy ORDER BY id;
+----
+1	a	2026-01-01 10:00:00
+2	NULL	NULL
+
+query IT
+SELECT id, v FROM hms.hms_scan_serialization.quoted WHERE id > 0 ORDER BY id;
+----
+1	b,c
+2	(empty)
+
+query IT
+SELECT * FROM hms.hms_scan_serialization.j;
+----
+1	x
+
+statement ok
+RESET debug_verify_serializer;
+
+statement ok
+DROP SCHEMA hms.hms_scan_serialization CASCADE;

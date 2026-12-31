@@ -1,5 +1,8 @@
 #include "hive/planning/hive_multi_file_reader.hpp"
-#include "hive/core/hive_location.hpp"
+#include "hive/core/hive_location_duckdb.hpp"
+#include "hive/core/readers/hive_csv_options_duckdb.hpp"
+#include "hive/core/readers/hive_json_options_duckdb.hpp"
+#include "hive/planning/hive_field_conversion.hpp"
 #include "hive/planning/hive_partition_pruner.hpp"
 #include "hive/planning/hive_query_cache.hpp"
 #include "hive/planning/stats/hive_stats.hpp"
@@ -61,7 +64,7 @@
 #include "duckdb/planner/sql_export_helpers.hpp"
 #include "hive/catalog/hive_catalog.hpp"
 #include "hive/catalog/hive_table.hpp"
-#include "hive/core/hive_types.hpp"
+#include "hive/core/hive_types_duckdb.hpp"
 #include "hive/functions/hive_reader_call.hpp"
 
 #include <numeric>
@@ -979,8 +982,10 @@ static void HiveScanSerialize(Serializer &serializer, const optional_ptr<const F
 	serializer.WriteProperty(109, "partition_keys", info.partition_keys);
 	serializer.WriteProperty(110, "columns", info.names);
 	serializer.WriteProperty(111, "column_types", info.types);
-	serializer.WriteProperty(112, "csv_options", info.csv_options);
-	serializer.WriteProperty(113, "json_options", info.json_options);
+	serializer.WriteObject(112, "csv_options",
+	                       [&](Serializer &object) { SerializeCSVOptions(object, info.csv_options); });
+	serializer.WriteObject(113, "json_options",
+	                       [&](Serializer &object) { SerializeJSONOptions(object, info.json_options); });
 	// the Hive table of a table's scan, empty for a hive_scan() call: a copy of the plan reports it again
 	serializer.WritePropertyWithDefault<string>(114, "catalog", info.table ? info.catalog_name : string());
 	serializer.WritePropertyWithDefault<string>(115, "database", info.table ? info.database_name : string());
@@ -1084,8 +1089,10 @@ static unique_ptr<FunctionData> HiveScanDeserialize(Deserializer &deserializer, 
 	info->partition_keys = deserializer.ReadProperty<vector<string>>(109, "partition_keys");
 	info->names = deserializer.ReadProperty<vector<Identifier>>(110, "columns");
 	info->types = deserializer.ReadProperty<vector<LogicalType>>(111, "column_types");
-	info->csv_options = deserializer.ReadProperty<HiveCSVOptions>(112, "csv_options");
-	info->json_options = deserializer.ReadProperty<HiveJSONOptions>(113, "json_options");
+	deserializer.ReadObject(112, "csv_options",
+	                        [&](Deserializer &object) { info->csv_options = DeserializeCSVOptions(object); });
+	deserializer.ReadObject(113, "json_options",
+	                        [&](Deserializer &object) { info->json_options = DeserializeJSONOptions(object); });
 	auto catalog_name = deserializer.ReadPropertyWithDefault<string>(114, "catalog");
 	auto database_name = deserializer.ReadPropertyWithDefault<string>(115, "database");
 	auto table_name = deserializer.ReadPropertyWithDefault<string>(116, "table");
@@ -1850,7 +1857,7 @@ ReaderInitializeType HiveMultiFileReader::InitializeReader(MultiFileReaderData &
 		if (!expr) {
 			continue;
 		}
-		csv_options.ConvertField(context, expr);
+		ConvertField(context, csv_options, expr);
 	}
 	return result;
 }
@@ -1911,13 +1918,13 @@ static bool ScanTypeIsTableType(const HiveScanInfo &info, const MultiFileBindDat
 }
 
 //! A data column of the scan, of the table's type, as an expression over the reader's column: the conversion of a field
-//! read as text that InitializeReader gives the scan (HiveCSVOptions::FieldConversion)
+//! read as text that InitializeReader gives the scan (GetFieldConversion)
 static unique_ptr<ParsedExpression> ReaderColumn(const HiveScanInfo &info, const Identifier &name,
                                                  const LogicalType &type) {
 	if (info.file_format != HiveFileFormat::CSV || !info.csv_options.serde_fields) {
 		return make_uniq<ColumnRefExpression>(name);
 	}
-	return info.csv_options.GetFieldReaderExpression(name, type);
+	return GetFieldReaderExpression(info.csv_options, name, type);
 }
 
 optional<HiveReaderCall> HiveScanGetReaderCall(const LogicalGet &get) {

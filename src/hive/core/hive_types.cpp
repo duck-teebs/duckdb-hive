@@ -1,16 +1,41 @@
 #include "hive/core/hive_types.hpp"
 
-#include "hive/catalog/hive_schema_entry.hpp"
-#include "hive/core/hive_info.hpp"
+#include "hive/util/hive_exception.hpp"
+#include "hive/util/hive_string.hpp"
 
-#include "duckdb/common/exception.hpp"
-#include "duckdb/common/hive_partitioning.hpp"
-#include "duckdb/common/string_util.hpp"
-#include "duckdb/common/types/decimal.hpp"
-#include "duckdb/common/vector_operations/vector_operations.hpp"
-#include "duckdb/function/cast/cast_function_set.hpp"
+#include <algorithm>
 
-namespace duckdb {
+namespace HIVE_NAMESPACE {
+
+//! DuckDB's widest decimal
+static constexpr int64_t MAX_DECIMAL_WIDTH = 38;
+
+struct HivePrimitiveType {
+	const char *name;
+	HiveTypeId id;
+};
+
+static const HivePrimitiveType PRIMITIVE_TYPES[] = {{"boolean", HiveTypeId::BOOLEAN},
+                                                    {"bool", HiveTypeId::BOOLEAN},
+                                                    {"tinyint", HiveTypeId::TINYINT},
+                                                    {"smallint", HiveTypeId::SMALLINT},
+                                                    {"int", HiveTypeId::INTEGER},
+                                                    {"integer", HiveTypeId::INTEGER},
+                                                    {"bigint", HiveTypeId::BIGINT},
+                                                    {"long", HiveTypeId::BIGINT},
+                                                    {"float", HiveTypeId::FLOAT},
+                                                    {"real", HiveTypeId::FLOAT},
+                                                    {"double", HiveTypeId::DOUBLE},
+                                                    {"string", HiveTypeId::STRING},
+                                                    {"binary", HiveTypeId::BINARY},
+                                                    {"date", HiveTypeId::DATE},
+                                                    {"time", HiveTypeId::TIME},
+                                                    {"timestamp", HiveTypeId::TIMESTAMP},
+                                                    {"timestamptz", HiveTypeId::TIMESTAMP_TZ},
+                                                    {"timestamp with time zone", HiveTypeId::TIMESTAMP_TZ},
+                                                    {"timestamp_with_local_time_zone", HiveTypeId::TIMESTAMP_TZ},
+                                                    {"uuid", HiveTypeId::UUID},
+                                                    {"variant", HiveTypeId::VARIANT}};
 
 namespace {
 
@@ -20,7 +45,7 @@ public:
 	explicit HiveTypeParser(const string &input) : input(input), pos(0) {
 	}
 
-	LogicalType Parse() {
+	HiveType Parse() {
 		auto result = ParseType();
 		SkipWhitespace();
 		if (pos != input.size()) {
@@ -103,30 +128,32 @@ private:
 		return std::stoll(input.substr(start, pos - start));
 	}
 
-	LogicalType ParseType() {
+	HiveType ParseType() {
 		auto name = StringUtil::Lower(ReadIdentifier());
+		HiveType result;
 		if (name == "array") {
 			Expect('<');
-			auto child = ParseType();
+			result.id = HiveTypeId::ARRAY;
+			result.children.push_back(ParseType());
 			Expect('>');
-			return LogicalType::LIST(child);
+			return result;
 		}
 		if (name == "map") {
 			Expect('<');
-			auto key = ParseType();
+			result.id = HiveTypeId::MAP;
+			result.children.push_back(ParseType());
 			Expect(',');
-			auto value = ParseType();
+			result.children.push_back(ParseType());
 			Expect('>');
-			return LogicalType::MAP(key, value);
+			return result;
 		}
 		if (name == "struct") {
 			Expect('<');
-			child_list_t<LogicalType> children;
+			result.id = HiveTypeId::STRUCT;
 			while (true) {
-				auto field_name = ReadFieldName();
+				result.field_names.push_back(ReadFieldName());
 				Expect(':');
-				auto field_type = ParseType();
-				children.emplace_back(field_name, field_type);
+				result.children.push_back(ParseType());
 				if (Peek(',')) {
 					pos++;
 					continue;
@@ -134,7 +161,7 @@ private:
 				break;
 			}
 			Expect('>');
-			return LogicalType::STRUCT(std::move(children));
+			return result;
 		}
 		if (name == "decimal" || name == "numeric") {
 			// decimal(precision, scale), defaults to decimal(10,0) like Hive
@@ -149,64 +176,28 @@ private:
 				}
 				Expect(')');
 			}
-			if (width < 1 || width > Decimal::MAX_WIDTH_DECIMAL || scale < 0 || scale > width) {
+			if (width < 1 || width > MAX_DECIMAL_WIDTH || scale < 0 || scale > width) {
 				throw InvalidInputException("Unsupported decimal type '%s' in Hive type", input);
 			}
-			return LogicalType::DECIMAL(NumericCast<uint8_t>(width), NumericCast<uint8_t>(scale));
+			result.id = HiveTypeId::DECIMAL;
+			result.width = static_cast<uint8_t>(width);
+			result.scale = static_cast<uint8_t>(scale);
+			return result;
 		}
 		if (name == "varchar" || name == "char") {
-			// varchar(n) / char(n): the length is not enforced
 			if (Peek('(')) {
 				pos++;
 				ReadInteger();
 				Expect(')');
 			}
-			return LogicalType::VARCHAR;
+			result.id = HiveTypeId::STRING;
+			return result;
 		}
-		if (name == "boolean" || name == "bool") {
-			return LogicalType::BOOLEAN;
-		}
-		if (name == "tinyint") {
-			return LogicalType::TINYINT;
-		}
-		if (name == "smallint") {
-			return LogicalType::SMALLINT;
-		}
-		if (name == "int" || name == "integer") {
-			return LogicalType::INTEGER;
-		}
-		if (name == "bigint" || name == "long") {
-			return LogicalType::BIGINT;
-		}
-		if (name == "float" || name == "real") {
-			return LogicalType::FLOAT;
-		}
-		if (name == "double") {
-			return LogicalType::DOUBLE;
-		}
-		if (name == "string") {
-			return LogicalType::VARCHAR;
-		}
-		if (name == "binary") {
-			return LogicalType::BLOB;
-		}
-		if (name == "date") {
-			return LogicalType::DATE;
-		}
-		if (name == "time") {
-			return LogicalType::TIME;
-		}
-		if (name == "timestamp") {
-			return LogicalType::TIMESTAMP;
-		}
-		if (name == "timestamptz" || name == "timestamp with time zone" || name == "timestamp_with_local_time_zone") {
-			return LogicalType::TIMESTAMP_TZ;
-		}
-		if (name == "uuid") {
-			return LogicalType::UUID;
-		}
-		if (name == "variant") {
-			return LogicalType::VARIANT();
+		for (auto &primitive : PRIMITIVE_TYPES) {
+			if (name == primitive.name) {
+				result.id = primitive.id;
+				return result;
+			}
 		}
 		throw NotImplementedException("Hive type '%s' (in '%s') is not supported", name, input);
 	}
@@ -216,240 +207,28 @@ private:
 	idx_t pos;
 };
 
-//! Hive type strings don't quote field names, and Spark reads a name starting with a digit as a number
-bool IsPlainHiveFieldName(const string &name) {
-	if (name.empty() || StringUtil::CharacterIsDigit(name[0])) {
+} // namespace
+
+HiveType HiveType::Parse(const string &hive_type) {
+	HiveTypeParser parser(hive_type);
+	return parser.Parse();
+}
+
+bool HiveType::operator==(const HiveType &other) const {
+	if (id != other.id || width != other.width || scale != other.scale || children != other.children ||
+	    field_names.size() != other.field_names.size()) {
 		return false;
 	}
-	for (auto c : name) {
-		if (!StringUtil::CharacterIsAlphaNumeric(c) && c != '_') {
+	for (idx_t i = 0; i < field_names.size(); i++) {
+		if (!StringUtil::CIEquals(field_names[i], other.field_names[i])) {
 			return false;
 		}
 	}
 	return true;
 }
 
-} // namespace
-
-LogicalType HiveTypes::ToLogicalType(const string &hive_type) {
-	HiveTypeParser parser(hive_type);
-	return parser.Parse();
-}
-
-string HiveTypes::FromLogicalType(const LogicalType &type) {
-	switch (type.id()) {
-	case LogicalTypeId::BOOLEAN:
-		return "boolean";
-	case LogicalTypeId::TINYINT:
-		return "tinyint";
-	case LogicalTypeId::SMALLINT:
-		return "smallint";
-	case LogicalTypeId::INTEGER:
-		return "int";
-	case LogicalTypeId::BIGINT:
-		return "bigint";
-	case LogicalTypeId::UTINYINT:
-		return "smallint";
-	case LogicalTypeId::USMALLINT:
-		return "int";
-	case LogicalTypeId::UINTEGER:
-		return "bigint";
-	case LogicalTypeId::HUGEINT:
-		return "decimal(38,0)";
-	case LogicalTypeId::FLOAT:
-		return "float";
-	case LogicalTypeId::DOUBLE:
-		return "double";
-	case LogicalTypeId::DECIMAL: {
-		uint32_t width;
-		uint32_t scale;
-		type.GetDecimalProperties(width, scale);
-		return StringUtil::Format("decimal(%d,%d)", width, scale);
-	}
-	case LogicalTypeId::VARCHAR:
-		return "string";
-	case LogicalTypeId::BLOB:
-		return "binary";
-	case LogicalTypeId::DATE:
-		return "date";
-	case LogicalTypeId::TIME:
-		return "time";
-	case LogicalTypeId::TIMESTAMP:
-		return "timestamp";
-	case LogicalTypeId::TIMESTAMP_TZ:
-		return "timestamptz";
-	case LogicalTypeId::UUID:
-		return "uuid";
-	case LogicalTypeId::VARIANT:
-		return "variant";
-	case LogicalTypeId::LIST:
-		return "array<" + FromLogicalType(ListType::GetChildType(type)) + ">";
-	case LogicalTypeId::MAP:
-		return "map<" + FromLogicalType(MapType::KeyType(type)) + "," + FromLogicalType(MapType::ValueType(type)) + ">";
-	case LogicalTypeId::STRUCT: {
-		vector<string> fields;
-		auto &children = StructType::GetChildTypes(type);
-		if (children.empty()) {
-			throw NotImplementedException("DuckDB type '%s' can not be converted to a Hive type", type.ToString());
-		}
-		for (auto &child : children) {
-			auto &name = child.first.GetIdentifierName();
-			// Hive type strings do not quote field names, so these would change the type's structure
-			if (name.empty() || name.find_first_of(":,<>`") != string::npos ||
-			    StringUtil::CharacterIsSpace(name.front()) || StringUtil::CharacterIsSpace(name.back())) {
-				throw NotImplementedException("Struct field name '%s' can not be stored in a Hive type", name);
-			}
-			fields.push_back(name + ":" + FromLogicalType(child.second));
-		}
-		return "struct<" + StringUtil::Join(fields, ",") + ">";
-	}
-	default:
-		throw NotImplementedException("DuckDB type '%s' can not be converted to a Hive type", type.ToString());
-	}
-}
-
-string HiveTypes::FromLogicalTypeForView(const LogicalType &type) {
-	switch (type.id()) {
-	case LogicalTypeId::BOOLEAN:
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::FLOAT:
-	case LogicalTypeId::DOUBLE:
-	case LogicalTypeId::DECIMAL:
-	case LogicalTypeId::VARCHAR:
-	case LogicalTypeId::BLOB:
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::TIMESTAMP:
-		return FromLogicalType(type);
-	case LogicalTypeId::UBIGINT:
-		return "decimal(20,0)";
-	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::UHUGEINT:
-		return "decimal(38,0)";
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		return "timestamp";
-	case LogicalTypeId::LIST:
-		return "array<" + FromLogicalTypeForView(ListType::GetChildType(type)) + ">";
-	case LogicalTypeId::ARRAY:
-		return "array<" + FromLogicalTypeForView(ArrayType::GetChildType(type)) + ">";
-	case LogicalTypeId::MAP:
-		// Hive map keys are primitive
-		if (MapType::KeyType(type).IsNested()) {
-			return "string";
-		}
-		return "map<" + FromLogicalTypeForView(MapType::KeyType(type)) + "," +
-		       FromLogicalTypeForView(MapType::ValueType(type)) + ">";
-	case LogicalTypeId::STRUCT: {
-		auto &children = StructType::GetChildTypes(type);
-		if (children.empty()) {
-			return "string";
-		}
-		vector<string> fields;
-		for (auto &child : children) {
-			auto &name = child.first.GetIdentifierName();
-			if (!IsPlainHiveFieldName(name)) {
-				return "string";
-			}
-			fields.push_back(name + ":" + FromLogicalTypeForView(child.second));
-		}
-		return "struct<" + StringUtil::Join(fields, ",") + ">";
-	}
-	default:
-		return "string";
-	}
-}
-
-bool HiveTypes::PartitionValueIsNull(const string &str_value, const LogicalType &type) {
-	if (str_value == HivePartitioning::DEFAULT_PARTITION_NAME) {
-		return true;
-	}
-	// for a non-string column these are the spellings a NULL arrives as
-	return type.id() != LogicalTypeId::VARCHAR && (StringUtil::CIEquals(str_value, "NULL") || str_value.empty());
-}
-
-Value HiveTypes::PartitionValue(ClientContext &context, const string &key, const string &str_value,
-                                const LogicalType &type) {
-	if (PartitionValueIsNull(str_value, type)) {
-		return Value(type);
-	}
-	if (type.id() == LogicalTypeId::VARCHAR) {
-		// verbatim: what the metastore holds IS the value
-		return Value(str_value);
-	}
-	Value value(str_value);
-	auto cast = value.TryCastAs(context, type);
-	if (!cast) {
-		throw PartitionValueError(key, str_value, type);
-	}
-	return std::move(*cast);
-}
-
-InvalidInputException HiveTypes::PartitionValueError(const string &key, const string &str_value,
-                                                     const LogicalType &type) {
-	return InvalidInputException("Unable to cast '%s' (from Hive partition column '%s') to: '%s'", str_value,
-	                             StringUtil::Upper(key), type.ToString());
-}
-
-void HiveTypes::PartitionValues(ClientContext &context, const vector<HivePartitionInfo> &partitions, idx_t key_index,
-                                Vector &result, vector<bool> &failed) {
-	auto &type = result.GetType();
-	failed.assign(partitions.size(), false);
-	for (idx_t offset = 0; offset < partitions.size(); offset += STANDARD_VECTOR_SIZE) {
-		auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, partitions.size() - offset);
-		Vector strings(LogicalType::VARCHAR, count);
-		{
-			auto writer = FlatVector::Writer<string_t>(strings, count);
-			for (idx_t i = offset; i < offset + count; i++) {
-				auto &values = partitions[i].values;
-				if (key_index >= values.size()) {
-					failed[i] = true;
-					writer.WriteNull();
-				} else if (PartitionValueIsNull(values[key_index], type)) {
-					writer.WriteNull();
-				} else {
-					writer.WriteStringRef(string_t(values[key_index]));
-				}
-			}
-		}
-		if (type.id() == LogicalTypeId::VARCHAR) {
-			VectorOperations::Copy(strings, result, count, 0, offset);
-			continue;
-		}
-		Vector cast(type, count);
-		string error;
-		auto all_cast = VectorOperations::TryCast(context, strings, cast, count, &error);
-		VectorOperations::Copy(cast, result, count, 0, offset);
-		if (all_cast) {
-			continue;
-		}
-		auto &string_validity = FlatVector::Validity(strings);
-		auto &cast_validity = FlatVector::Validity(cast);
-		for (idx_t i = 0; i < count; i++) {
-			if (string_validity.RowIsValid(i) && !cast_validity.RowIsValid(i)) {
-				failed[offset + i] = true;
-			}
-		}
-	}
-	FlatVector::SetSize(result, partitions.size());
-}
-
-bool HiveTypes::CanReadPartitionTypeAs(ClientContext &context, const LogicalType &from, const LogicalType &to) {
-	if (from.IsNested() || to.IsNested() || HiveSchemaEntry::IsAllowedHiveTypeChange(from, to)) {
-		return true;
-	}
-	if (from.id() == LogicalTypeId::DECIMAL && to.id() == LogicalTypeId::DECIMAL) {
-		return true;
-	}
-	return CastFunctionSet::ImplicitCastCost(context, from, to) >= 0;
+bool HiveType::operator!=(const HiveType &other) const {
+	return !(*this == other);
 }
 
 static string NormalizedHiveType(const string &type) {
@@ -458,13 +237,13 @@ static string NormalizedHiveType(const string &type) {
 	return result;
 }
 
-bool HiveTypes::SameColumnType(const string &a, const string &b) {
+bool HiveType::SameColumnType(const string &a, const string &b) {
 	try {
-		return ToLogicalType(a) == ToLogicalType(b);
+		return Parse(a) == Parse(b);
 	} catch (std::exception &) {
 		// a type the parser can not read is compared as text
 		return NormalizedHiveType(a) == NormalizedHiveType(b);
 	}
 }
 
-} // namespace duckdb
+} // namespace HIVE_NAMESPACE

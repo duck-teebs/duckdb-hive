@@ -3,7 +3,7 @@
 #include "hive/catalog/hive_catalog.hpp"
 #include "hive/catalog/hive_schema_entry.hpp"
 #include "hive/catalog/hive_schema_set.hpp"
-#include "hive/core/hive_location.hpp"
+#include "hive/core/hive_location_duckdb.hpp"
 #include "hive/planning/hive_multi_file_reader.hpp"
 
 #include "duckdb/common/error_data.hpp"

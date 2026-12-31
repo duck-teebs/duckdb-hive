@@ -31,8 +31,9 @@
 #include "hive/catalog/hive_schema_set.hpp"
 #include "hive/catalog/hive_table.hpp"
 #include "hive/catalog/hive_transaction.hpp"
-#include "hive/core/hive_types.hpp"
-#include "hive/core/hive_location.hpp"
+#include "hive/core/hive_types_duckdb.hpp"
+#include "hive/core/hive_location_duckdb.hpp"
+#include "hive/core/readers/hive_csv_options_duckdb.hpp"
 #include "hive/execution/hive_written_files.hpp"
 #include "hive/execution/hive_copy.hpp"
 
@@ -486,7 +487,7 @@ void HiveInsert::PlanWrite(ClientContext &context, PhysicalPlanGenerator &planne
 				                                  "which the table's %s files can not hold in a field",
 				                                  table_info.schema_name, table_info.name, names[i].GetIdentifierName(),
 				                                  reason, quoted ? "OpenCSVSerde" : "LazySimpleSerDe");
-				auto conversion = csv_options.FieldConversion(types[i]);
+				auto conversion = GetFieldConversion(csv_options, types[i]);
 				if (conversion == HiveFieldConversion::EPOCH || conversion == HiveFieldConversion::TRY_EPOCH) {
 					column = EpochField(
 					    context, std::move(column),

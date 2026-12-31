@@ -1,12 +1,11 @@
 #include "hive/core/readers/hive_json_options.hpp"
 
 #include "hive/core/hive_info.hpp"
-#include "duckdb/common/serializer/deserializer.hpp"
-#include "duckdb/common/serializer/serializer.hpp"
-#include "duckdb/common/set.hpp"
-#include "duckdb/common/string_util.hpp"
+#include "hive/util/hive_string.hpp"
 
-namespace duckdb {
+#include <algorithm>
+
+namespace HIVE_NAMESPACE {
 
 enum class JsonSerDePropertyEffect : uint8_t {
 	IGNORE_ERRORS_IF_TRUE,
@@ -89,16 +88,4 @@ HiveJSONOptions HiveJSONOptions::FromTable(const HiveTableInfo &table) {
 	return result;
 }
 
-void HiveJSONOptions::Serialize(Serializer &serializer) const {
-	serializer.WriteProperty(100, "ignore_errors", ignore_errors);
-	serializer.WriteProperty(101, "case_insensitive_keys", case_insensitive_keys);
-}
-
-HiveJSONOptions HiveJSONOptions::Deserialize(Deserializer &deserializer) {
-	HiveJSONOptions result;
-	result.ignore_errors = deserializer.ReadProperty<bool>(100, "ignore_errors");
-	result.case_insensitive_keys = deserializer.ReadProperty<bool>(101, "case_insensitive_keys");
-	return result;
-}
-
-} // namespace duckdb
+} // namespace HIVE_NAMESPACE

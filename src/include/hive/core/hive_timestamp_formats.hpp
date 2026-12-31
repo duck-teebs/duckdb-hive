@@ -1,9 +1,8 @@
 #pragma once
 
-#include "duckdb/common/string.hpp"
-#include "duckdb/common/vector.hpp"
+#include "hive/util/hive_common.hpp"
 
-namespace duckdb {
+namespace HIVE_NAMESPACE {
 
 //! A timestamp.formats property (LazySimpleSerDe, Hive JsonSerDe): Joda-Time patterns separated by ',' ('\,' is a
 //! comma in a pattern), and 'millis' for milliseconds since the epoch
@@ -22,4 +21,4 @@ public:
 //! other than SSS, another field), or one without a year, whose default year (1970 in Hive, 1900 in strptime) differs
 bool JodaPatternToStrptime(const string &pattern, string &result);
 
-} // namespace duckdb
+} // namespace HIVE_NAMESPACE

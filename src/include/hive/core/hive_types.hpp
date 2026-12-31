@@ -1,43 +1,52 @@
 #pragma once
 
-#include "duckdb/common/exception.hpp"
-#include "duckdb/common/string.hpp"
-#include "duckdb/common/types.hpp"
-#include "duckdb/common/types/value.hpp"
+#include "hive/util/hive_common.hpp"
 
-namespace duckdb {
-class ClientContext;
-struct HivePartitionInfo;
+namespace HIVE_NAMESPACE {
 
-//! Conversion between Hive type strings and DuckDB logical types
-struct HiveTypes {
+enum class HiveTypeId : uint8_t {
+	BOOLEAN,
+	TINYINT,
+	SMALLINT,
+	INTEGER,
+	BIGINT,
+	FLOAT,
+	DOUBLE,
+	DECIMAL,
+	//! string, varchar(n) and char(n): the length is not enforced
+	STRING,
+	BINARY,
+	DATE,
+	TIME,
+	TIMESTAMP,
+	TIMESTAMP_TZ,
+	UUID,
+	VARIANT,
+	ARRAY,
+	MAP,
+	STRUCT
+};
+
+//! A Hive column type string, parsed
+struct HiveType {
+	HiveTypeId id = HiveTypeId::STRING;
+	//! DECIMAL's precision and scale
+	uint8_t width = 0;
+	uint8_t scale = 0;
+	//! The element of an ARRAY, the key and value of a MAP, the fields of a STRUCT
+	vector<HiveType> children;
+	//! The field names of a STRUCT
+	vector<string> field_names;
+
+public:
 	//! Parse a Hive column type string, e.g. 'int', 'decimal(10,2)', 'array<string>', 'struct<a:int,b:string>'
-	static LogicalType ToLogicalType(const string &hive_type);
-	//! Produce a Hive column type string from a DuckDB logical type
-	static string FromLogicalType(const LogicalType &type);
-	//! A view column's Hive type: the closest type Hive, Trino and Spark all parse, else 'string'. Never throws.
-	static string FromLogicalTypeForView(const LogicalType &type);
-
-	//! HivePartitioning::GetValue without the unescaping: the metastore stores the raw value, so 'a%20b' stays 'a%20b',
-	//! not 'a b'. Throws if the value can't be cast to the key's type.
-	static Value PartitionValue(ClientContext &context, const string &key, const string &str_value,
-	                            const LogicalType &type);
-	//! PartitionValue of key 'key_index' of every partition, into 'result' (one row per partition). A value that can't
-	//! be cast, or a partition without a value for the key, is NULL there and set in 'failed'.
-	static void PartitionValues(ClientContext &context, const vector<HivePartitionInfo> &partitions, idx_t key_index,
-	                            Vector &result, vector<bool> &failed);
-	//! The error PartitionValue throws for a value that can't be cast
-	static InvalidInputException PartitionValueError(const string &key, const string &str_value,
-	                                                 const LogicalType &type);
-	//! Whether PartitionValue reads the value the metastore stores as NULL: Hive's default partition name, and for a
-	//! non-string key the spellings a NULL arrives as
-	static bool PartitionValueIsNull(const string &str_value, const LogicalType &type);
-	//! Whether values a partition declares as 'from' can be read as the table's type 'to': the changes the extension's
-	//! own DDL allows, and DuckDB's implicit casts. Nested types are left to the reader.
-	static bool CanReadPartitionTypeAs(ClientContext &context, const LogicalType &from, const LogicalType &to);
+	static HiveType Parse(const string &hive_type);
 	//! Whether two Hive column types read as the same DuckDB type, so 'int' and 'integer' agree; types that do not
 	//! parse are compared as Hive compares them, ignoring case and whitespace
 	static bool SameColumnType(const string &a, const string &b);
+	//! The same type: struct field names are compared ignoring case, as DuckDB compares them
+	bool operator==(const HiveType &other) const;
+	bool operator!=(const HiveType &other) const;
 };
 
-} // namespace duckdb
+} // namespace HIVE_NAMESPACE

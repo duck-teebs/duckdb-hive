@@ -15,8 +15,8 @@
 #include "hive/catalog/hive_catalog.hpp"
 #include "hive/catalog/hive_file_credentials.hpp"
 #include "hive/catalog/hive_table.hpp"
-#include "hive/core/hive_types.hpp"
-#include "hive/core/hive_location.hpp"
+#include "hive/core/hive_types_duckdb.hpp"
+#include "hive/core/hive_location_duckdb.hpp"
 #include "hive/functions/hive_functions.hpp"
 #include "hive/planning/hive_multi_file_reader.hpp"
 

@@ -8,7 +8,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 
-#include "hive/core/hive_location.hpp"
+#include "hive/core/hive_location_duckdb.hpp"
 #include "hive/planning/hive_multi_file_reader.hpp"
 #include "hive/planning/hive_query_cache.hpp"
 

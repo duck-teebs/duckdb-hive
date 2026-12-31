@@ -1,8 +1,8 @@
 #include "hive/core/hive_statistics.hpp"
 
-#include "duckdb/common/string_util.hpp"
+#include "hive/util/hive_string.hpp"
 
-namespace duckdb {
+namespace HIVE_NAMESPACE {
 
 static constexpr const char *COLUMN_STATS_ACCURATE = "COLUMN_STATS_ACCURATE";
 //! Trino's marker, written with numRows instead of COLUMN_STATS_ACCURATE
@@ -108,4 +108,4 @@ void HiveBasicStatistics::Withdraw(unordered_map<string, string> &parameters) {
 	}
 }
 
-} // namespace duckdb
+} // namespace HIVE_NAMESPACE

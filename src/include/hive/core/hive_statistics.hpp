@@ -1,11 +1,8 @@
 #pragma once
 
-#include "duckdb/common/optional_idx.hpp"
-#include "duckdb/common/string.hpp"
-#include "duckdb/common/unordered_map.hpp"
-#include "duckdb/common/vector.hpp"
+#include "hive/util/hive_common.hpp"
 
-namespace duckdb {
+namespace HIVE_NAMESPACE {
 
 //! What the parameters of a table or partition say about its statistics: Hive's basic statistics (numRows) and
 //! whether a writer vouches for them, with COLUMN_STATS_ACCURATE (Hive) or STATS_GENERATED_VIA_STATS_TASK (Trino)
@@ -27,4 +24,4 @@ public:
 	static void Withdraw(unordered_map<string, string> &parameters);
 };
 
-} // namespace duckdb
+} // namespace HIVE_NAMESPACE

@@ -1,20 +1,9 @@
 #pragma once
 
 #include "hive/core/hive_serde.hpp"
-#include "duckdb/common/string.hpp"
-#include "duckdb/common/typedefs.hpp"
-#include "duckdb/common/unique_ptr.hpp"
-#include "duckdb/common/vector.hpp"
+#include "hive/util/hive_common.hpp"
 
-namespace duckdb {
-
-class ClientContext;
-class Deserializer;
-class Expression;
-class Identifier;
-class ParsedExpression;
-class Serializer;
-struct LogicalType;
+namespace HIVE_NAMESPACE {
 
 //! The longest line a scan of a csv table reads by default (hive_csv_max_line_size): read_csv's buffers hold 32 MB
 //! and each thread reads a quarter of one, so a line up to this size changes neither
@@ -66,20 +55,8 @@ struct HiveCSVOptions {
 	bool timestamp_millis = false;
 
 public:
-	//! With serde_fields: how a field becomes a value of a column of 'type', in the scan and in its reader call
-	HiveFieldConversion FieldConversion(const LogicalType &type) const;
-	//! With serde_fields: make the reader's cast of a field's text to its column's type that conversion, in the scan
-	//! (planning/hive_field_conversion.cpp)
-	void ConvertField(ClientContext &context, unique_ptr<Expression> &expr) const;
-	//! With serde_fields: the same conversion over the reader's column 'name', aliased as the column (the column itself
-	//! for NONE), in the scan's reader call (planning/hive_field_conversion.cpp)
-	unique_ptr<ParsedExpression> GetFieldReaderExpression(const Identifier &name, const LogicalType &type) const;
-	//! The regexp_replace pattern that drops field_escape from a field's text, with '\1' the character it escapes
-	string FieldEscapePattern() const;
 	bool operator==(const HiveCSVOptions &other) const;
 	bool operator!=(const HiveCSVOptions &other) const;
-	void Serialize(Serializer &serializer) const;
-	static HiveCSVOptions Deserialize(Deserializer &deserializer);
 };
 
-} // namespace duckdb
+} // namespace HIVE_NAMESPACE
