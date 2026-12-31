@@ -5,10 +5,6 @@
 namespace HIVE_NAMESPACE {
 
 struct HiveTableInfo;
-#ifndef HIVE_STANDALONE
-class Deserializer;
-class Serializer;
-#endif
 
 //! How the files of a json table are read
 struct HiveJSONOptions {
@@ -24,10 +20,6 @@ struct HiveJSONOptions {
 public:
 	//! The options for the table's SerDe and SerDe properties
 	static HiveJSONOptions FromTable(const HiveTableInfo &table);
-#ifndef HIVE_STANDALONE
-	void Serialize(Serializer &serializer) const;
-	static HiveJSONOptions Deserialize(Deserializer &deserializer);
-#endif
 };
 
 } // namespace HIVE_NAMESPACE

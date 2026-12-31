@@ -1,6 +1,6 @@
 #include "hive/planning/hive_field_conversion.hpp"
 
-#include "hive/core/readers/hive_csv_options.hpp"
+#include "hive/core/readers/hive_csv_options_duckdb.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
@@ -157,23 +157,22 @@ static void UnescapeField(ClientContext &context, unique_ptr<Expression> &expr, 
 	contains.push_back(make_uniq<BoundConstantExpression>(Value(options.field_escape)));
 	vector<unique_ptr<Expression>> replace;
 	replace.push_back(text->Copy());
-	replace.push_back(make_uniq<BoundConstantExpression>(Value(options.FieldEscapePattern())));
+	replace.push_back(make_uniq<BoundConstantExpression>(Value(GetFieldEscapePattern(options))));
 	replace.push_back(make_uniq<BoundConstantExpression>(Value("\\1")));
 	replace.push_back(make_uniq<BoundConstantExpression>(Value("g")));
 	text = make_uniq<BoundCaseExpression>(BindFunction(context, "contains", std::move(contains)),
 	                                      BindFunction(context, "regexp_replace", std::move(replace)), std::move(text));
 }
 
-void HiveCSVOptions::ConvertField(ClientContext &context, unique_ptr<Expression> &expr) const {
-	D_ASSERT(serde_fields);
-	auto &options = *this;
+void ConvertField(ClientContext &context, const HiveCSVOptions &options, unique_ptr<Expression> &expr) {
+	D_ASSERT(options.serde_fields);
 	if (!expr) {
 		return;
 	}
 	if (!options.field_escape.empty()) {
 		UnescapeField(context, expr, options);
 	}
-	switch (options.FieldConversion(expr->GetReturnType())) {
+	switch (GetFieldConversion(options, expr->GetReturnType())) {
 	case HiveFieldConversion::NONE:
 	case HiveFieldConversion::CAST:
 		break;
@@ -213,7 +212,7 @@ static unique_ptr<ParsedExpression> UnescapedField(const HiveCSVOptions &options
 	contains.push_back(ConstantExpression::FromValue(Value(options.field_escape)));
 	vector<unique_ptr<ParsedExpression>> replace;
 	replace.push_back(field->Copy());
-	replace.push_back(ConstantExpression::FromValue(Value(options.FieldEscapePattern())));
+	replace.push_back(ConstantExpression::FromValue(Value(GetFieldEscapePattern(options))));
 	replace.push_back(ConstantExpression::FromValue(Value("\\1")));
 	replace.push_back(ConstantExpression::FromValue(Value("g")));
 	auto unescaped = make_uniq<CaseExpression>();
@@ -225,15 +224,14 @@ static unique_ptr<ParsedExpression> UnescapedField(const HiveCSVOptions &options
 	return std::move(unescaped);
 }
 
-unique_ptr<ParsedExpression> HiveCSVOptions::GetFieldReaderExpression(const Identifier &name,
-                                                                      const LogicalType &type) const {
-	D_ASSERT(serde_fields);
-	auto &options = *this;
+unique_ptr<ParsedExpression> GetFieldReaderExpression(const HiveCSVOptions &options, const Identifier &name,
+                                                      const LogicalType &type) {
+	D_ASSERT(options.serde_fields);
 	auto field = [&]() {
 		return UnescapedField(options, BarredField(name));
 	};
 	unique_ptr<ParsedExpression> column;
-	auto conversion = options.FieldConversion(type);
+	auto conversion = GetFieldConversion(options, type);
 	switch (conversion) {
 	case HiveFieldConversion::NONE:
 		if (options.field_escape.empty()) {

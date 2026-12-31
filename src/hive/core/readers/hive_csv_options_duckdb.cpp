@@ -1,4 +1,4 @@
-#include "hive/core/readers/hive_csv_options.hpp"
+#include "hive/core/readers/hive_csv_options_duckdb.hpp"
 
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
@@ -7,45 +7,45 @@
 
 namespace duckdb {
 
-HiveFieldConversion HiveCSVOptions::FieldConversion(const LogicalType &type) const {
+HiveFieldConversion GetFieldConversion(const HiveCSVOptions &options, const LogicalType &type) {
 	// the whole type, not the id: an alias of VARCHAR such as JSON keeps its own conversion
 	if (type == LogicalType::VARCHAR) {
 		return HiveFieldConversion::NONE;
 	}
-	auto open_csv = serde == HiveSerDe::OPEN_CSV;
+	auto open_csv = options.serde == HiveSerDe::OPEN_CSV;
 	if (open_csv && type.id() == LogicalTypeId::BOOLEAN) {
 		return HiveFieldConversion::FALSE_UNLESS_TRUE;
 	}
 	if (open_csv && (type == LogicalType::TIMESTAMP || type == LogicalType::DATE)) {
-		return null_for_invalid_data ? HiveFieldConversion::TRY_EPOCH : HiveFieldConversion::EPOCH;
+		return options.null_for_invalid_data ? HiveFieldConversion::TRY_EPOCH : HiveFieldConversion::EPOCH;
 	}
-	if (type == LogicalType::TIMESTAMP && (!timestamp_formats.empty() || timestamp_millis)) {
+	if (type == LogicalType::TIMESTAMP && (!options.timestamp_formats.empty() || options.timestamp_millis)) {
 		return HiveFieldConversion::TIMESTAMP_FORMATS;
 	}
-	return null_for_invalid_data ? HiveFieldConversion::TRY_CAST : HiveFieldConversion::CAST;
+	return options.null_for_invalid_data ? HiveFieldConversion::TRY_CAST : HiveFieldConversion::CAST;
 }
 
-string HiveCSVOptions::FieldEscapePattern() const {
-	return duckdb_re2::RE2::QuoteMeta(field_escape) + "([" + duckdb_re2::RE2::QuoteMeta(field_escape) +
-	       duckdb_re2::RE2::QuoteMeta(quote) + "])?";
+string GetFieldEscapePattern(const HiveCSVOptions &options) {
+	return duckdb_re2::RE2::QuoteMeta(options.field_escape) + "([" + duckdb_re2::RE2::QuoteMeta(options.field_escape) +
+	       duckdb_re2::RE2::QuoteMeta(options.quote) + "])?";
 }
 
-void HiveCSVOptions::Serialize(Serializer &serializer) const {
-	serializer.WriteProperty(100, "delimiter", delimiter);
-	serializer.WriteProperty(101, "quote", quote);
-	serializer.WriteProperty(102, "escape", escape);
-	serializer.WriteProperty(103, "skip_lines", skip_lines);
-	serializer.WriteProperty(104, "null_string", null_string);
-	serializer.WriteProperty(105, "serde_fields", serde_fields);
-	serializer.WritePropertyWithDefault<bool>(106, "null_for_invalid_data", null_for_invalid_data, true);
-	serializer.WritePropertyWithDefault<string>(109, "field_escape", field_escape, string());
-	serializer.WritePropertyWithDefault<vector<string>>(110, "timestamp_formats", timestamp_formats);
-	serializer.WritePropertyWithDefault<bool>(111, "timestamp_millis", timestamp_millis, false);
-	serializer.WritePropertyWithDefault<uint8_t>(112, "serde", static_cast<uint8_t>(serde),
+void SerializeCSVOptions(Serializer &serializer, const HiveCSVOptions &options) {
+	serializer.WriteProperty(100, "delimiter", options.delimiter);
+	serializer.WriteProperty(101, "quote", options.quote);
+	serializer.WriteProperty(102, "escape", options.escape);
+	serializer.WriteProperty(103, "skip_lines", options.skip_lines);
+	serializer.WriteProperty(104, "null_string", options.null_string);
+	serializer.WriteProperty(105, "serde_fields", options.serde_fields);
+	serializer.WritePropertyWithDefault<bool>(106, "null_for_invalid_data", options.null_for_invalid_data, true);
+	serializer.WritePropertyWithDefault<string>(109, "field_escape", options.field_escape, string());
+	serializer.WritePropertyWithDefault<vector<string>>(110, "timestamp_formats", options.timestamp_formats);
+	serializer.WritePropertyWithDefault<bool>(111, "timestamp_millis", options.timestamp_millis, false);
+	serializer.WritePropertyWithDefault<uint8_t>(112, "serde", static_cast<uint8_t>(options.serde),
 	                                             static_cast<uint8_t>(HiveSerDe::LAZY_SIMPLE));
 }
 
-HiveCSVOptions HiveCSVOptions::Deserialize(Deserializer &deserializer) {
+HiveCSVOptions DeserializeCSVOptions(Deserializer &deserializer) {
 	HiveCSVOptions result;
 	result.delimiter = deserializer.ReadProperty<string>(100, "delimiter");
 	result.quote = deserializer.ReadProperty<string>(101, "quote");

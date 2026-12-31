@@ -9,7 +9,7 @@ namespace {
 
 enum class UTF8Error : uint8_t { NONE, BYTE_MISMATCH, INVALID_UNICODE };
 
-//! Utf8Proc::Analyze: the first error, with continuation bytes checked before the code point they make up
+//! The first error, with continuation bytes checked before the code point they make up
 UTF8Error AnalyzeUTF8(const string &value) {
 	idx_t i = 0;
 	while (i < value.size()) {
@@ -323,7 +323,7 @@ struct IntegerCast {
 		return pos > 1;
 	}
 
-	//! TryIntegerCast, not strict
+	//! Not strict: fractions are rounded
 	static bool TryCast(const char *buf, idx_t len, T &result) {
 		while (len > 0 && StringUtil::CharacterIsSpace(*buf)) {
 			buf++;
