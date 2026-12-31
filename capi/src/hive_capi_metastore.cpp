@@ -158,6 +158,8 @@ auto ReadMetastoreTable(const FileSystem &fs, const std::string &metastore_path,
 			spec.csv.delimiter = separator_char.value_or(",");
 			spec.csv.quote = quote_char.value_or("\"");
 			spec.csv.escape = escape_char.value_or("\\");
+			// OpenCSVSerde has no NULL: "\n" matches no unquoted field
+			spec.csv.null_string = "\n";
 			spec.csv.serde_text = true;
 		} else if (serde.find("LazySimpleSerDe") != std::string::npos) {
 			spec.format = FileFormat::CSV;

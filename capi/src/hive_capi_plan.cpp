@@ -8,6 +8,8 @@ namespace {
 
 //! The files of a directory, without the hidden ones
 constexpr const char *HIDDEN_FILE_GLOB = "[!_.]*";
+//! The hive extension's default hive_csv_max_line_size
+constexpr const char *CSV_MAX_LINE_SIZE = "8000000";
 
 //! Hive and Spark skip files and directories whose name starts with '_' or '.' (_SUCCESS, .crc, _temporary)
 bool IsHiddenName(const std::string &name) {
@@ -114,6 +116,7 @@ std::string ReaderOptions(const ScanSpec &spec, idx_t branch) {
 		add("escape", QuoteLiteral(spec.csv.escape));
 		add("nullstr", QuoteLiteral(spec.csv.null_string));
 		add("allow_quoted_nulls", "false");
+		add("max_line_size", CSV_MAX_LINE_SIZE);
 		if (spec.csv.serde_text) {
 			add("null_padding", "true");
 			add("new_line", "['\\n', '\\r', '\\r\\n']");
